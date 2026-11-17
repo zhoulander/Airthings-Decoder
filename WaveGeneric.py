@@ -9,9 +9,10 @@ are implemented by individual model classes.
 
 import asyncio
 import struct
-
+import math
+from pathlib import Path
 from bleak import BleakClient, BleakScanner
-
+from HistoryStore import HistoryStore
 
 class WaveGeneric:
 
@@ -33,6 +34,10 @@ class WaveGeneric:
     # Model classes configure their history characteristics.
     HISTORY_COMMAND_UUID = None
     HISTORY_DATA_UUID = None
+
+    # History packet characteristics.
+    PACKET_DURATION_MINUTES = None
+    RECORDS_PER_PACKET = None
 
     class Sensors:
 
@@ -356,8 +361,63 @@ class WaveGeneric:
         self.curr_val_char = None
 
     # =======================================
+    # Generic history storage
+    # =======================================
+ 
+    def save_history(
+        self,
+        new_blocks,
+        retrieval,
+        storage_dir="history"
+    ):
+        """Save decoded history using HistoryStore."""
+
+        if self.model_id is None:
+            raise RuntimeError(
+                "Device model is unknown. Connect before saving history."
+            )
+
+        store = HistoryStore(
+            model_id=self.model_id,
+            serial=self.actual_serial or self.SN,
+            storage_dir=storage_dir
+        )
+
+        device = {
+            "name": self.model_name,
+            "model_id": self.model_id,
+            "serial": self.actual_serial or self.SN,
+            "address": self.MacAddr
+        }
+        print(f"HistoryStore output path: {store.history_file.resolve()}")
+        return store.merge_and_save_history(
+            new_blocks=new_blocks,
+            device=device,
+            retrieval=retrieval
+        )
+
+
+
+    # =======================================
     # Generic history collection
     # =======================================
+
+    def calculate_history_packets(self, hours):
+        """Convert requested history duration into packet count."""
+
+        if self.PACKET_DURATION_MINUTES is None:
+            raise NotImplementedError(
+                "Packet duration is not configured for this device."
+            )
+
+        if hours <= 0:
+            raise ValueError("hours must be greater than zero")
+
+        packet_duration_hours = (
+            self.PACKET_DURATION_MINUTES / 60
+        )
+
+        return math.ceil(hours / packet_duration_hours)
 
     def get_history_packet_identity(self, packet):
         """Return the identity used to deduplicate a history packet."""

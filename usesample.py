@@ -28,7 +28,7 @@ async def main():
         print(mini.sensors.sensor_data)
 
         # Three history blocks
-        await mini.collect_history(requested_blocks=3)
+        await mini.collect_history(hours=3)
 
         print("Valid packet:", mini.is_valid_history_packet(bytes(205)))
         print("Short packet:", mini.is_valid_history_packet(bytes(100)))

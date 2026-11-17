@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from WaveGeneric import WaveGeneric
-
+from HistoryStore import HistoryStore
 
 class WaveMini(WaveGeneric):
 
@@ -29,10 +29,13 @@ class WaveMini(WaveGeneric):
     # =======================================
 
     MODE = 2
-    HOURS = 168
+    HOURS = 0 #Place holder unknown function in Mini
 
     ROUTINE_PACKETS = 3
     FULL_PACKETS = 8192
+
+    PACKET_DURATION_MINUTES = 60
+    RECORDS_PER_PACKET = 12
 
     RECORD_OFFSET = 25
     RECORD_SIZE = 15
@@ -51,8 +54,16 @@ class WaveMini(WaveGeneric):
 
     PROJECT_DIR = Path(__file__).resolve().parent
 
-    HISTORY_FILE = PROJECT_DIR / "history_poc" / "history.json"
-    ACP_FILE = PROJECT_DIR / "history_poc" / "acp_history.json"
+    HISTORY_DIR = PROJECT_DIR / "history"
+
+    @property
+    def acp_file(self):
+        serial = self.actual_serial or self.SN
+
+        return (
+            self.HISTORY_DIR
+            / f"{self.model_id}_{serial}_acp.json"
+        )
 
     # =======================================
     # Sensor definitions
@@ -216,7 +227,7 @@ class WaveMini(WaveGeneric):
 
             flag = data[pos]
 
-            temp_raw, u1, rh_raw, voc, u2 = struct.unpack_from(
+            temp_raw, pressure_raw, rh_raw, voc, u2 = struct.unpack_from(
                 "<HHHHH",
                 data,
                 pos + 1
@@ -249,8 +260,7 @@ class WaveMini(WaveGeneric):
                 ),
                 "voc": voc,
                 "flag": flag,
-                "unknown1": u1,
-                "pressure_hpa": u1 / 50.0,
+                "pressure_hpa": pressure_raw / 50.0,
                 "unknown2": u2,
                 "counter": counter,
                 "raw_hex": raw
@@ -267,108 +277,6 @@ class WaveMini(WaveGeneric):
             "records": records
         }
 
-    # =======================================
-    # History persistence
-    # =======================================
-
-    def merge_and_save_history(
-        self,
-        new_blocks,
-        requested_packets,
-        command_responses,
-        history_file=None
-    ):
-        """Merge new history blocks into the existing Mini history."""
-
-        history_file = Path(
-            history_file or self.HISTORY_FILE
-        )
-
-        history_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        if history_file.exists():
-            existing = json.loads(
-                history_file.read_text()
-            )
-        else:
-            existing = {
-                "blocks": [],
-                "records": []
-            }
-
-        # Block ID wraps, so timestamp is part of its identity.
-        block_map = {
-            f"{block['block_id']}:{block['block_timestamp']}": block
-            for block in existing.get("blocks", [])
-        }
-
-        # Timestamp + record index identifies a record slot.
-        record_map = {
-            f"{record['block_timestamp']}:{record['index']}": record
-            for record in existing.get("records", [])
-        }
-
-        for block in new_blocks:
-
-            block_key = (
-                f"{block['block_id']}:{block['block_timestamp']}"
-            )
-
-            block_map[block_key] = block
-
-            for record in block["records"]:
-
-                record_key = (
-                    f"{record['block_timestamp']}:{record['index']}"
-                )
-
-                record_map[record_key] = record
-
-        blocks = sorted(
-            block_map.values(),
-            key=lambda block: block["block_timestamp"]
-        )
-
-        records = sorted(
-            record_map.values(),
-            key=lambda record: (
-                record["block_timestamp"],
-                record["index"]
-            )
-        )
-
-        result = {
-            "device": {
-                "name": "Airthings Wave Mini",
-                "serial": self.SN,
-                "address": self.MacAddr
-            },
-            "retrieval": {
-                "last_fetched_at_utc": self.timestamp(),
-                "mode": self.MODE,
-                "hours_parameter": self.HOURS,
-                "requested_blocks_per_poll": requested_packets,
-                "last_poll_received_blocks": len(new_blocks),
-                "total_blocks": len(blocks),
-                "total_records": len(records),
-                "command_responses": command_responses
-            },
-            "blocks": blocks,
-            "records": records
-        }
-
-        temp_file = history_file.with_suffix(".tmp")
-
-        temp_file.write_text(
-            json.dumps(result, indent=2)
-        )
-
-        temp_file.replace(history_file)
-
-        return result
 
     # =======================================
     # Mini history collection
@@ -376,19 +284,21 @@ class WaveMini(WaveGeneric):
 
     async def collect_history(
         self,
-        requested_blocks,
+        hours,
         timeout=None,
         history_file=None
     ):
         """
-        Collect a requested number of Mini history blocks.
+        Collect a requested number of hours of Mini history.
 
-        BLE transfer is handled by WaveGeneric.
-        Mini decoding and persistence are handled here.
+        Converts hours into packets, delegates BLE transfer
+        to WaveGeneric, decodes the packets, and saves history.
         """
 
+        requested_packets = self.calculate_history_packets(hours)
+
         transfer = await super().collect_history(
-            requested_blocks=requested_blocks,
+            requested_blocks=requested_packets,
             timeout=timeout
         )
 
@@ -401,24 +311,36 @@ class WaveMini(WaveGeneric):
             key=lambda block: block["block_timestamp"]
         )
 
-        # Generic collector returns raw command-response bytes.
         command_responses = [
             response.hex(" ")
             for response in transfer["command_responses"]
         ]
 
-        result = self.merge_and_save_history(
+        retrieval = {
+            "mode": self.MODE,
+            "requested_hours": hours,
+            "protocol_hours_field": self.HOURS,
+            "requested_blocks_per_poll": requested_packets,
+            "last_poll_received_blocks": len(blocks),
+            "command_responses": command_responses
+        }
+
+        result = self.save_history(
             new_blocks=blocks,
-            requested_packets=requested_blocks,
-            command_responses=command_responses,
-            history_file=history_file
+            retrieval=retrieval,
+            storage_dir=self.HISTORY_DIR
         )
 
         print("========== MINI HISTORY SUMMARY ==========")
 
         print(
+            f"Requested history: {hours} hours "
+            f"({requested_packets} packets)"
+        )
+
+        print(
             f"Blocks received this poll: "
-            f"{transfer['received_blocks']}/{requested_blocks}"
+            f"{transfer['received_blocks']}/{requested_packets}"
         )
 
         print(
@@ -431,15 +353,10 @@ class WaveMini(WaveGeneric):
             f"{result['retrieval']['total_records']}"
         )
 
-        print(
-            f"Complete: {transfer['complete']}"
-        )
-
-        print(
-            f"Saved: {history_file or self.HISTORY_FILE}"
-        )
-
+        print(f"Complete: {transfer['complete']}")
+        print(f"Saved: {self.HISTORY_DIR / f'{self.model_id}_{self.actual_serial or self.SN}.json'}")
         return result
+
 
     # =======================================
     # ACP collection
@@ -458,7 +375,7 @@ class WaveMini(WaveGeneric):
         """
 
         output_file = Path(
-            output_file or self.ACP_FILE
+            output_file or self.acp_file
         )
 
         if response_timeout is None:
