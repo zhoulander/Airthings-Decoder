@@ -24,8 +24,7 @@ async def main():
         print()
 
         # Live sensors
-        await mini.read()
-        print(mini.sensors.sensor_data)
+        print(await mini.get_readings())
 
         # Three history blocks
         await mini.collect_history(hours=3)

@@ -44,59 +44,28 @@ class WaveMini(WaveGeneric):
     # =======================================
 
     class Sensors(WaveGeneric.Sensors):
+
         CHARACTERISTIC_UUID = "b42e3b98-ade7-11e4-89d3-123b93f75cba"
+        DATA_FORMAT = "<HHHHHHLL"
 
-        NUMBER_OF_SENSORS = 3
+        def decode(self, raw_data):
+            (
+                unused01,
+                temperature,
+                pressure,
+                humidity,
+                voc,
+                unused02,
+                unused03,
+                unused04
+            ) = struct.unpack(self.DATA_FORMAT, raw_data)
 
-        SENSOR_IDX_TEMPERATURE = 0
-        SENSOR_IDX_HUMIDITY = 1
-        SENSOR_IDX_VOC_LVL = 2
-
-
-        def __init__(self):
-            super().__init__()
-
-            self.sensor_data = [None] * self.NUMBER_OF_SENSORS
-
-            self.sensor_units = [
-                "degC",
-                "%rH",
-                "ppb"
-            ]
-
-            self.sensor_names = [
-                "Temperature",
-                "Humidity",
-                "VOC level"
-            ]
-
-            self.sensor_classes = [
-                "temperature",
-                "humidity",
-                None
-            ]
-
-            self.sensor_format = "<HHHHHHLL"
-            self.characteristic_uuid = self.CHARACTERISTIC_UUID
-
-        def set(self, raw_data):
-
-            self.sensor_version = raw_data[0]
-
-            self.sensor_data[self.SENSOR_IDX_TEMPERATURE] = round(
-                raw_data[1] / 100.0 - 273.15,
-                2
-            )
-
-            self.sensor_data[self.SENSOR_IDX_HUMIDITY] = (
-                raw_data[3] / 100.0
-            )
-
-            self.sensor_data[self.SENSOR_IDX_VOC_LVL] = (
-                raw_data[4] * 1.0
-            )
-
-            return self.sensor_data
+            return {
+                "temperature_c": round(temperature / 100 - 273.15, 2),
+                "pressure_hpa": pressure / 50.0,
+                "humidity_pct": round(humidity / 100, 2),
+                "voc": voc
+            }
 
     # =======================================
     # ACP Decoder

@@ -55,32 +55,20 @@ class WaveGeneric:
 
     class Sensors:
 
-        NUMBER_OF_SENSORS = 1
+        CHARACTERISTIC_UUID = None
+        DATA_FORMAT = None
 
         def __init__(self):
             self.sensor_version = None
-            self.sensor_data = [None] * self.NUMBER_OF_SENSORS
-            self.sensor_units = [None] * self.NUMBER_OF_SENSORS
-            self.sensor_names = [None] * self.NUMBER_OF_SENSORS
-            self.sensor_classes = [None] * self.NUMBER_OF_SENSORS
-            self.sensor_format = None
-            self.characteristic_uuid = None
-            self.actual_serial = None
-            self.model_id = None
-            self.model_name = None
-
-        def getValue(self, sensor_index):
-            return self.sensor_data[sensor_index]
-
-        def getUnit(self, sensor_index):
-            return self.sensor_units[sensor_index]
+            self.characteristic_uuid = self.CHARACTERISTIC_UUID
+            self.data_format = self.DATA_FORMAT
 
         def conv2radon(self, radon_raw):
             if 0 <= radon_raw <= 16383:
                 return radon_raw
-            return "N/A"
+            return None
 
-        def set(self, raw_data):
+        def decode(self, raw_data):
             raise NotImplementedError(
                 "Sensor decoding must be implemented by the device class."
             )
@@ -360,17 +348,27 @@ class WaveGeneric:
             self.curr_val_char
         )
 
-        try:
-            unpacked = struct.unpack(
-                self.sensors.sensor_format,
-                raw_data
-            )
-        except struct.error as exc:
-            raise ValueError(
-                f"Unexpected sensor data length: {len(raw_data)} bytes"
-            ) from exc
+        return self.sensors.decode(raw_data)
 
-        return self.sensors.set(unpacked)
+    async def get_readings(self):
+
+        # Get the regular sensor measurements.
+        readings = await self.read()
+
+        # Collect and decode the ACP response.
+        responses = await self.collect_acp()
+
+        if responses:
+            decoded = responses[-1].get("decoded", {})
+
+            if decoded.get("valid"):
+                readings.update({
+                    key: value
+                    for key, value in decoded.items()
+                    if key != "valid"
+                })
+
+        return readings
 
     async def disconnect(self):
 
