@@ -249,6 +249,15 @@ class WaveGeneric:
         """Return the identity used to deduplicate a history packet."""
         return bytes(packet)
 
+    def is_valid_history_packet(self, packet):
+        """
+        Validate a raw history packet.
+
+        Base implementation accepts all packets.
+        Device-specific classes can override this.
+        """
+        return True
+
     def build_history_request(self, requested_blocks):
         """
         Model-specific history request builder.
@@ -343,7 +352,14 @@ class WaveGeneric:
         def history_handler(sender, data):
             raw = bytes(data)
 
-            # Generic exact-packet deduplication.
+            if not self.is_valid_history_packet(raw):
+                print(
+                    f"Ignoring invalid history packet "
+                    f"({len(raw)} bytes)",
+                    flush=True
+                )
+                return
+
             identity = self.get_history_packet_identity(raw)
 
             if identity in seen_packets:

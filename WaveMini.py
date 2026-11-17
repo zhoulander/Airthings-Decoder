@@ -21,6 +21,8 @@ class WaveMini(WaveGeneric):
 
     HISTORY_COMMAND_UUID = "b42e3ef4-ade7-11e4-89d3-123b93f75cba"
     HISTORY_DATA_UUID = "b42e41c4-ade7-11e4-89d3-123b93f75cba"
+    HISTORY_PACKET_LENGTH = 205
+    MAX_HISTORY_RECORDS = 12
 
     # =======================================
     # History protocol
@@ -32,7 +34,6 @@ class WaveMini(WaveGeneric):
     ROUTINE_PACKETS = 3
     FULL_PACKETS = 8192
 
-    PACKET_LENGTH = 205
     RECORD_OFFSET = 25
     RECORD_SIZE = 15
     MAX_RECORDS = 12
@@ -168,6 +169,20 @@ class WaveMini(WaveGeneric):
 
         return (block_id, block_timestamp)
 
+    def is_valid_history_packet(self, packet):
+        """
+        Validate a Wave Mini history packet.
+        """
+        if len(packet) != self.HISTORY_PACKET_LENGTH:
+            return False
+
+        record_count = packet[3]
+
+        if record_count > self.MAX_HISTORY_RECORDS:
+            return False
+
+        return True
+
     # =======================================
     # History decoder
     # =======================================
@@ -178,7 +193,7 @@ class WaveMini(WaveGeneric):
 
         data = bytes(data)
 
-        if len(data) != cls.PACKET_LENGTH:
+        if len(data) != cls.HISTORY_PACKET_LENGTH:
             raise ValueError(
                 f"Unexpected packet length: {len(data)}"
             )

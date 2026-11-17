@@ -19,6 +19,14 @@ async def main():
         # Three history blocks
         await mini.collect_history(requested_blocks=3)
 
+        print("Valid packet:", mini.is_valid_history_packet(bytes(205)))
+        print("Short packet:", mini.is_valid_history_packet(bytes(100)))
+        print("Long packet:", mini.is_valid_history_packet(bytes(206)))
+
+        bad_count = bytearray(205)
+        bad_count[3] = 13
+        print("Invalid record count:", mini.is_valid_history_packet(bad_count))
+        
         # ACP poll
         await mini.collect_acp()
 
