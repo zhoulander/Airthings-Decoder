@@ -136,12 +136,13 @@ class WaveGeneric:
         except (TypeError, ValueError):
             return "Unknown"
 
+
     @classmethod
-    async def identify_device(cls, address):
-        """Connect to a BLE address and identify its Airthings device."""
+    async def identify_device(cls, device):
+        """Connect to a discovered BLE device and identify it."""
 
         client = BleakClient(
-            address,
+            device,
             timeout=cls.CONNECTION_TIMEOUT
         )
 
@@ -151,7 +152,6 @@ class WaveGeneric:
             if not client.is_connected:
                 raise RuntimeError("Connection failed")
 
-            # Read the actual serial number from GATT.
             serial_char = client.services.get_characteristic(
                 cls.SERIAL_UUID
             )
@@ -172,7 +172,6 @@ class WaveGeneric:
             if not actual_serial:
                 raise RuntimeError("Device returned an empty serial")
 
-            # Identify model from its sensor characteristic.
             model_info = None
 
             for uuid, info in cls.MODEL_CHARACTERISTICS.items():
@@ -186,7 +185,7 @@ class WaveGeneric:
                 )
 
             return {
-                "address": address,
+                "address": device.address,
                 "serial": actual_serial,
                 "model_id": model_info["model_id"],
                 "model": model_info["model"],
@@ -195,6 +194,7 @@ class WaveGeneric:
         finally:
             if client.is_connected:
                 await client.disconnect()
+
 
     # =======================================
     # BLE discovery
@@ -347,6 +347,9 @@ class WaveGeneric:
         raw_data = await self.client.read_gatt_char(
             self.curr_val_char
         )
+
+        print("RAW SENSOR LENGTH:", len(raw_data))
+        print("RAW SENSOR HEX:", bytes(raw_data).hex(" "))
 
         return self.sensors.decode(raw_data)
 

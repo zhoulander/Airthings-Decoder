@@ -31,12 +31,13 @@ class WaveMini(WaveGeneric):
     ROUTINE_PACKETS = 3
     FULL_PACKETS = 8192
 
-    PACKET_DURATION_MINUTES = 60
     RECORDS_PER_PACKET = 12
-
+    PACKET_DURATION_MINUTES = 60
+    SAMPLE_INTERVAL_SECONDS = 300
+    
     RECORD_OFFSET = 25
     RECORD_SIZE = 15
-    MAX_RECORDS = 12
+    RECORDS_PER_PACKET = 12
 
 
     # =======================================
@@ -178,7 +179,7 @@ class WaveMini(WaveGeneric):
             )
 
         block_id = data[0]
-        count = min(data[3], cls.MAX_RECORDS)
+        count = min(data[3], cls.RECORDS_PER_PACKET)
 
         block_ts = struct.unpack_from("<I", data, 4)[0]
 

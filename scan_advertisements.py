@@ -13,7 +13,7 @@ async def main():
     print()
 
     discovered = await BleakScanner.discover(
-        timeout=60.0,
+        timeout=30.0,
         return_adv=True
     )
 
@@ -35,7 +35,7 @@ async def main():
         print(f"Manufacturer payload: {payload.hex(' ')}")
 
         try:
-            identity = await WaveGeneric.identify_device(address)
+            identity = await WaveGeneric.identify_device(device)
 
             print("GATT identification: SUCCESS")
             print(f"Model: {identity['model']}")
