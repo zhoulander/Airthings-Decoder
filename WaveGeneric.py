@@ -10,11 +10,20 @@ are implemented by individual model classes.
 import asyncio
 import struct
 import math
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 from bleak import BleakClient, BleakScanner
 from HistoryStore import HistoryStore
 
 class WaveGeneric:
+
+    # =======================================
+    # Storage
+    # =======================================
+    PROJECT_DIR = Path(__file__).resolve().parent
+    HISTORY_DIR = PROJECT_DIR / "history"
+
 
     SERIAL_UUID = "00002a25-0000-1000-8000-00805f9b34fb"
     MODEL_CHARACTERISTICS = {
@@ -32,12 +41,17 @@ class WaveGeneric:
     CONNECTION_TIMEOUT = 20.0
 
     # Model classes configure their history characteristics.
-    HISTORY_COMMAND_UUID = None
-    HISTORY_DATA_UUID = None
+    ACP_CHARACTERISTIC_UUID = None
+    HISTORY_DATA_CHARACTERISTIC_UUID = None
+
+    # Access Control Point configuration.
+    ACP_COMMAND = bytes([0x6D])
+    ACP_RESPONSE_TIMEOUT = 15
 
     # History packet characteristics.
     PACKET_DURATION_MINUTES = None
     RECORDS_PER_PACKET = None
+
 
     class Sensors:
 
@@ -50,7 +64,7 @@ class WaveGeneric:
             self.sensor_names = [None] * self.NUMBER_OF_SENSORS
             self.sensor_classes = [None] * self.NUMBER_OF_SENSORS
             self.sensor_format = None
-            self.sensor_uuid = None
+            self.characteristic_uuid = None
             self.actual_serial = None
             self.model_id = None
             self.model_name = None
@@ -81,6 +95,14 @@ class WaveGeneric:
         self.periph = None
         self.curr_val_char = None
 
+    # =======================================
+    # General helpers
+    # =======================================
+
+    @staticmethod
+    def timestamp():
+        return datetime.now(timezone.utc).isoformat()
+    
     # =======================================
     # Serial number utilities
     # =======================================
@@ -306,13 +328,13 @@ class WaveGeneric:
             self.model_name = model_info["model"]
 
             sensor_char = client.services.get_characteristic(
-                self.sensors.sensor_uuid
+                self.sensors.characteristic_uuid
             )
 
             if sensor_char is None:
                 raise RuntimeError(
                     f"Sensor characteristic "
-                    f"{self.sensors.sensor_uuid} not found"
+                    f"{self.sensors.characteristic_uuid} not found"
                 )
 
             self.client = client
@@ -364,6 +386,16 @@ class WaveGeneric:
     # Generic history storage
     # =======================================
  
+    @property
+    def acp_file(self):
+        serial = self.actual_serial or self.SN
+
+        return (
+            self.HISTORY_DIR
+            / f"{self.model_id}_{serial}_acp.json"
+        )
+
+
     def save_history(
         self,
         new_blocks,
@@ -474,7 +506,7 @@ class WaveGeneric:
                 "requested_blocks must be between 1 and 65536"
             )
 
-        if not self.HISTORY_COMMAND_UUID or not self.HISTORY_DATA_UUID:
+        if not self.ACP_CHARACTERISTIC_UUID or not self.HISTORY_DATA_CHARACTERISTIC_UUID:
             raise NotImplementedError(
                 "History characteristic UUIDs are not configured."
             )
@@ -558,27 +590,27 @@ class WaveGeneric:
             client = self.client
 
             if client.services.get_characteristic(
-                self.HISTORY_COMMAND_UUID
+                self.ACP_CHARACTERISTIC_UUID
             ) is None:
                 raise RuntimeError(
                     "History command characteristic not found"
                 )
 
             if client.services.get_characteristic(
-                self.HISTORY_DATA_UUID
+                self.HISTORY_DATA_CHARACTERISTIC_UUID
             ) is None:
                 raise RuntimeError(
                     "History data characteristic not found"
                 )
 
             await client.start_notify(
-                self.HISTORY_COMMAND_UUID,
+                self.ACP_CHARACTERISTIC_UUID,
                 command_handler
             )
             command_notify_started = True
 
             await client.start_notify(
-                self.HISTORY_DATA_UUID,
+                self.HISTORY_DATA_CHARACTERISTIC_UUID,
                 history_handler
             )
             history_notify_started = True
@@ -589,7 +621,7 @@ class WaveGeneric:
             )
 
             await client.write_gatt_char(
-                self.HISTORY_COMMAND_UUID,
+                self.ACP_CHARACTERISTIC_UUID,
                 request,
                 response=True
             )
@@ -623,12 +655,12 @@ class WaveGeneric:
 
                 if history_notify_started:
                     await self.client.stop_notify(
-                        self.HISTORY_DATA_UUID
+                        self.HISTORY_DATA_CHARACTERISTIC_UUID
                     )
 
                 if command_notify_started:
                     await self.client.stop_notify(
-                        self.HISTORY_COMMAND_UUID
+                        self.ACP_CHARACTERISTIC_UUID
                     )
 
             if connected_here:
@@ -643,3 +675,157 @@ class WaveGeneric:
             "packets": packets,
             "command_responses": command_responses
         }
+    
+    # =======================================
+    # ACP collection
+    # =======================================
+
+    def decode_acp_response(self, raw):
+        """
+        Decode an ACP response.
+
+        Device-specific subclasses can override this method.
+        The generic implementation preserves the raw response only.
+        """
+
+        return {}
+
+    async def collect_acp(
+        self,
+        output_file=None,
+        response_timeout=None
+    ):
+        """
+        Send the ACP command and save raw notification responses.
+
+        Model-specific response decoding is handled by subclasses.
+        Raw bytes remain authoritative.
+        """
+
+        if not self.ACP_CHARACTERISTIC_UUID:
+            raise NotImplementedError(
+                "ACP characteristic is not configured for this device."
+            )
+
+        if response_timeout is None:
+            response_timeout = self.ACP_RESPONSE_TIMEOUT
+
+        if output_file is None:
+            output_file = self.acp_file
+
+        output_file = Path(output_file)
+
+        connected_here = (
+            self.client is None or not self.client.is_connected
+        )
+
+        if connected_here:
+            await self.connect()
+
+        responses = []
+        response_event = asyncio.Event()
+
+        request_time = self.timestamp()
+
+        def notification_handler(sender, data):
+            raw = bytes(data)
+            received = self.timestamp()
+
+            record = {
+                "request_timestamp": request_time,
+                "response_timestamp": received,
+                "device": self.MacAddr,
+                "serial": self.actual_serial or self.SN,
+                "command": self.ACP_COMMAND.hex(" "),
+                "length": len(raw),
+                "raw_hex": raw.hex(" "),
+                "raw_bytes": list(raw),
+                "decoded": self.decode_acp_response(raw)
+            }
+
+            responses.append(record)
+            response_event.set()
+
+            print("\nACP response received:")
+            print("Length:", len(raw))
+            print("Hex:", raw.hex(" "))
+
+        notify_started = False
+
+        try:
+            client = self.client
+
+            characteristic = client.services.get_characteristic(
+                self.ACP_CHARACTERISTIC_UUID
+            )
+
+            if characteristic is None:
+                raise RuntimeError(
+                    "ACP characteristic not found"
+                )
+
+            await client.start_notify(
+                self.ACP_CHARACTERISTIC_UUID,
+                notification_handler
+            )
+
+            notify_started = True
+
+            await asyncio.sleep(1)
+
+            print(
+                "Sending ACP command:",
+                self.ACP_COMMAND.hex(" ")
+            )
+
+            await client.write_gatt_char(
+                self.ACP_CHARACTERISTIC_UUID,
+                self.ACP_COMMAND,
+                response=True
+            )
+
+            try:
+                await asyncio.wait_for(
+                    response_event.wait(),
+                    timeout=response_timeout
+                )
+
+                # Allow additional notifications to arrive.
+                await asyncio.sleep(1)
+
+            except asyncio.TimeoutError:
+                print("WARNING: No ACP response received.")
+
+        finally:
+            if (
+                notify_started
+                and self.client is not None
+                and self.client.is_connected
+            ):
+                await self.client.stop_notify(
+                    self.ACP_CHARACTERISTIC_UUID
+                )
+
+            if connected_here:
+                await self.disconnect()
+
+        if not responses:
+            print("No ACP responses to save.")
+            return []
+
+        output_file.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        with output_file.open("a") as file:
+            for record in responses:
+                file.write(
+                    json.dumps(record) + "\n"
+                )
+
+        print("========== ACP SUMMARY ==========")
+        print(f"Responses: {len(responses)}")
+        print(f"Saved to: {output_file}")
+
+        return responses

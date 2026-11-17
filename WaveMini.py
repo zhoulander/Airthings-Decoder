@@ -2,11 +2,8 @@
 #!/usr/bin/env python3
 """Airthings Wave Mini device implementation."""
 
-import asyncio
-import json
 import struct
 from datetime import datetime, timezone
-from pathlib import Path
 
 from WaveGeneric import WaveGeneric
 from HistoryStore import HistoryStore
@@ -17,10 +14,10 @@ class WaveMini(WaveGeneric):
     # Device characteristics
     # =======================================
 
-    SENSOR_UUID = "b42e3b98-ade7-11e4-89d3-123b93f75cba"
+    SERVICE_UUID = "b42e3882-ade7-11e4-89d3-123b93f75cba"
+    ACP_CHARACTERISTIC_UUID = "b42e3ef4-ade7-11e4-89d3-123b93f75cba"
+    HISTORY_DATA_CHARACTERISTIC_UUID = "b42e41c4-ade7-11e4-89d3-123b93f75cba"
 
-    HISTORY_COMMAND_UUID = "b42e3ef4-ade7-11e4-89d3-123b93f75cba"
-    HISTORY_DATA_UUID = "b42e41c4-ade7-11e4-89d3-123b93f75cba"
     HISTORY_PACKET_LENGTH = 205
     MAX_HISTORY_RECORDS = 12
 
@@ -41,35 +38,13 @@ class WaveMini(WaveGeneric):
     RECORD_SIZE = 15
     MAX_RECORDS = 12
 
-    # =======================================
-    # ACP protocol
-    # =======================================
-
-    ACP_COMMAND = bytes([0x6D])
-    ACP_RESPONSE_TIMEOUT = 15
-
-    # =======================================
-    # Storage
-    # =======================================
-
-    PROJECT_DIR = Path(__file__).resolve().parent
-
-    HISTORY_DIR = PROJECT_DIR / "history"
-
-    @property
-    def acp_file(self):
-        serial = self.actual_serial or self.SN
-
-        return (
-            self.HISTORY_DIR
-            / f"{self.model_id}_{serial}_acp.json"
-        )
 
     # =======================================
     # Sensor definitions
     # =======================================
 
     class Sensors(WaveGeneric.Sensors):
+        CHARACTERISTIC_UUID = "b42e3b98-ade7-11e4-89d3-123b93f75cba"
 
         NUMBER_OF_SENSORS = 3
 
@@ -77,7 +52,6 @@ class WaveMini(WaveGeneric):
         SENSOR_IDX_HUMIDITY = 1
         SENSOR_IDX_VOC_LVL = 2
 
-        SENSOR_UUID = "b42e3b98-ade7-11e4-89d3-123b93f75cba"
 
         def __init__(self):
             super().__init__()
@@ -103,7 +77,7 @@ class WaveMini(WaveGeneric):
             ]
 
             self.sensor_format = "<HHHHHHLL"
-            self.sensor_uuid = self.SENSOR_UUID
+            self.characteristic_uuid = self.CHARACTERISTIC_UUID
 
         def set(self, raw_data):
 
@@ -125,12 +99,37 @@ class WaveMini(WaveGeneric):
             return self.sensor_data
 
     # =======================================
-    # General helpers
+    # ACP Decoder
     # =======================================
 
-    @staticmethod
-    def timestamp():
-        return datetime.now(timezone.utc).isoformat()
+    def decode_acp_response(self, raw):
+        """
+        Decode confirmed Wave Mini ACP response fields.
+        """
+
+        # Validate command and minimum response length.
+        if len(raw) < 28:
+            return {
+                "valid": False,
+                "error": "ACP response too short"
+            }
+
+        if raw[0] != self.ACP_COMMAND[0]:
+            return {
+                "valid": False,
+                "error": "Unexpected ACP response command"
+            }
+
+        return {
+            "valid": True,
+            "illuminance_raw": raw[7],
+            "illuminance_lux": int.from_bytes(
+                raw[22:24], "little"
+            ),
+            "battery_mv": int.from_bytes(
+                raw[26:28], "little"
+            )
+        }
 
     # =======================================
     # History request builder
@@ -356,160 +355,3 @@ class WaveMini(WaveGeneric):
         print(f"Complete: {transfer['complete']}")
         print(f"Saved: {self.HISTORY_DIR / f'{self.model_id}_{self.actual_serial or self.SN}.json'}")
         return result
-
-
-    # =======================================
-    # ACP collection
-    # =======================================
-
-    async def collect_acp(
-        self,
-        output_file=None,
-        response_timeout=None
-    ):
-        """
-        Send the Mini ACP command and save raw notification responses.
-
-        Candidate field interpretations are retained for investigation.
-        Raw bytes remain authoritative.
-        """
-
-        output_file = Path(
-            output_file or self.acp_file
-        )
-
-        if response_timeout is None:
-            response_timeout = self.ACP_RESPONSE_TIMEOUT
-
-        connected_here = (
-            self.client is None or not self.client.is_connected
-        )
-
-        if connected_here:
-            await self.connect()
-
-        responses = []
-        response_event = asyncio.Event()
-
-        request_time = self.timestamp()
-
-        def notification_handler(sender, data):
-
-            raw = bytes(data)
-            received = self.timestamp()
-
-            record = {
-                "request_timestamp": request_time,
-                "response_timestamp": received,
-                "device": self.MacAddr,
-                "serial": self.SN,
-                "command": self.ACP_COMMAND.hex(" "),
-                "length": len(raw),
-                "raw_hex": raw.hex(" "),
-                "raw_bytes": list(raw),
-
-                # Unconfirmed Mini field candidates.
-                "illuminance_raw": (
-                    raw[7] if len(raw) >= 8 else None
-                ),
-
-                "illuminance_lux": (
-                    int.from_bytes(raw[22:24], "little")
-                    if len(raw) >= 24 else None
-                ),
-
-                "battery__mv": (
-                    int.from_bytes(raw[26:28], "little")
-                    if len(raw) >= 28 else None
-                )
-            }
-
-            responses.append(record)
-            response_event.set()
-
-            print("\nACP response received:")
-            print("Length:", len(raw))
-            print("Hex:", raw.hex(" "))
-
-        notify_started = False
-
-        try:
-
-            client = self.client
-
-            characteristic = client.services.get_characteristic(
-                self.HISTORY_COMMAND_UUID
-            )
-
-            if characteristic is None:
-                raise RuntimeError(
-                    "Mini ACP characteristic not found"
-                )
-
-            await client.start_notify(
-                self.HISTORY_COMMAND_UUID,
-                notification_handler
-            )
-
-            notify_started = True
-
-            await asyncio.sleep(1)
-
-            print(
-                "Sending ACP command:",
-                self.ACP_COMMAND.hex(" ")
-            )
-
-            await client.write_gatt_char(
-                self.HISTORY_COMMAND_UUID,
-                self.ACP_COMMAND,
-                response=True
-            )
-
-            try:
-
-                await asyncio.wait_for(
-                    response_event.wait(),
-                    timeout=response_timeout
-                )
-
-                # Allow additional notifications to arrive.
-                await asyncio.sleep(1)
-
-            except asyncio.TimeoutError:
-                print("WARNING: No ACP response received.")
-
-        finally:
-
-            if (
-                notify_started
-                and self.client is not None
-                and self.client.is_connected
-            ):
-                await self.client.stop_notify(
-                    self.HISTORY_COMMAND_UUID
-                )
-
-            if connected_here:
-                await self.disconnect()
-
-        if not responses:
-            print("No ACP responses to save.")
-            return []
-
-        output_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        with output_file.open("a") as file:
-            for record in responses:
-                file.write(
-                    json.dumps(record) + "\n"
-                )
-
-        print("========== ACP SUMMARY ==========")
-        print(f"Responses: {len(responses)}")
-        print(f"Saved to: {output_file}")
-
-        return responses
