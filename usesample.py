@@ -12,6 +12,17 @@ async def main():
     try:
         await mini.connect()
 
+        print()
+        print("=" * 50)
+        print("DEVICE INFORMATION")
+        print("=" * 50)
+        print(f"Model:       {mini.model_name}")
+        print(f"Model ID:    {mini.model_id}")
+        print(f"Serial:      {mini.actual_serial}")
+        print(f"BLE Address: {mini.MacAddr}")
+        print("=" * 50)
+        print()
+
         # Live sensors
         await mini.read()
         print(mini.sensors.sensor_data)
@@ -26,7 +37,7 @@ async def main():
         bad_count = bytearray(205)
         bad_count[3] = 13
         print("Invalid record count:", mini.is_valid_history_packet(bad_count))
-        
+
         # ACP poll
         await mini.collect_acp()
 

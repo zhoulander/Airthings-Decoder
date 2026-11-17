@@ -16,6 +16,16 @@ from bleak import BleakClient, BleakScanner
 class WaveGeneric:
 
     SERIAL_UUID = "00002a25-0000-1000-8000-00805f9b34fb"
+    MODEL_CHARACTERISTICS = {
+        "b42e3b98-ade7-11e4-89d3-123b93f75cba": {
+            "model_id": 2920,
+            "model": "Airthings Wave Mini",
+        },
+        "b42e2a68-ade7-11e4-89d3-123b93f75cba": {
+            "model_id": 2930,
+            "model": "Airthings Wave+",
+        },
+    }
 
     DISCOVERY_TIMEOUT = 3.0
     CONNECTION_TIMEOUT = 20.0
@@ -36,6 +46,9 @@ class WaveGeneric:
             self.sensor_classes = [None] * self.NUMBER_OF_SENSORS
             self.sensor_format = None
             self.sensor_uuid = None
+            self.actual_serial = None
+            self.model_id = None
+            self.model_name = None
 
         def getValue(self, sensor_index):
             return self.sensor_data[sensor_index]
@@ -108,12 +121,72 @@ class WaveGeneric:
         except (TypeError, ValueError):
             return "Unknown"
 
+    @classmethod
+    async def identify_device(cls, address):
+        """Connect to a BLE address and identify its Airthings device."""
+
+        client = BleakClient(
+            address,
+            timeout=cls.CONNECTION_TIMEOUT
+        )
+
+        try:
+            await client.connect()
+
+            if not client.is_connected:
+                raise RuntimeError("Connection failed")
+
+            # Read the actual serial number from GATT.
+            serial_char = client.services.get_characteristic(
+                cls.SERIAL_UUID
+            )
+
+            if serial_char is None:
+                raise RuntimeError(
+                    "Device has no serial-number characteristic"
+                )
+
+            raw_serial = await client.read_gatt_char(serial_char)
+
+            actual_serial = (
+                raw_serial.decode("ascii")
+                .strip("\x00")
+                .strip()
+            )
+
+            if not actual_serial:
+                raise RuntimeError("Device returned an empty serial")
+
+            # Identify model from its sensor characteristic.
+            model_info = None
+
+            for uuid, info in cls.MODEL_CHARACTERISTICS.items():
+                if client.services.get_characteristic(uuid) is not None:
+                    model_info = info
+                    break
+
+            if model_info is None:
+                raise RuntimeError(
+                    "Unrecognized Airthings model characteristics"
+                )
+
+            return {
+                "address": address,
+                "serial": actual_serial,
+                "model_id": model_info["model_id"],
+                "model": model_info["model"],
+            }
+
+        finally:
+            if client.is_connected:
+                await client.disconnect()
+
     # =======================================
     # BLE discovery
     # =======================================
 
     async def discover(self):
-        """Find the device using its advertised Airthings serial number."""
+        """Find a device by verifying its GATT serial number."""
 
         print(f"Scanning for device {self.SN}...")
 
@@ -124,25 +197,41 @@ class WaveGeneric:
 
         for address, (device, advertisement) in discovered.items():
 
-            manufacturer_data = advertisement.manufacturer_data
-            payload = manufacturer_data.get(0x0334)
-
-            if payload is None:
+            if 0x0334 not in advertisement.manufacturer_data:
                 continue
 
-            serial = self.parseSerialNumber(payload)
+            try:
+                identity = await self.identify_device(address)
 
-            if serial == "Unknown":
+            except Exception as exc:
+                print(
+                    f"Could not identify device at {address}: {exc}"
+                )
                 continue
 
-            if self._serials_match(serial, self.SN):
+            print(
+                f"Found candidate: {identity['model']} "
+                f"serial {identity['serial']}"
+            )
+
+            if self._serials_match(
+                identity["serial"],
+                self.SN
+            ):
                 self.MacAddr = address
-                print(f"Found {self.SN} at {address}")
+                self.actual_serial = identity["serial"]
+                self.model_id = identity["model_id"]
+                self.model_name = identity["model"]
+
+                print(
+                    f"Found {self.model_name} "
+                    f"serial {self.actual_serial} at {address}"
+                )
+
                 return address
 
         raise RuntimeError(
-            f"Could not find Airthings device {self.SN}. "
-            "Check the serial number and ensure it is advertising."
+            f"Could not find Airthings device with serial {self.SN}"
         )
 
     # =======================================
@@ -175,16 +264,41 @@ class WaveGeneric:
                 self.SERIAL_UUID
             )
 
-            if serial_char is not None:
-                actual_serial = (
-                    await client.read_gatt_char(serial_char)
-                ).decode("ascii").strip("\x00").strip()
+            if serial_char is None:
+                raise RuntimeError(
+                    "Device has no serial-number characteristic"
+                )
 
-                if not self._serials_match(actual_serial, self.SN):
-                    raise RuntimeError(
-                        f"Serial mismatch: expected {self.SN}, "
-                        f"device reports {actual_serial}"
-                    )
+            actual_serial = (
+                await client.read_gatt_char(serial_char)
+            ).decode("ascii").strip("\x00").strip()
+
+            if not actual_serial:
+                raise RuntimeError("Device returned an empty serial")
+
+            if not self._serials_match(actual_serial, self.SN):
+                raise RuntimeError(
+                    f"Serial mismatch: expected {self.SN}, "
+                    f"device reports {actual_serial}"
+                )
+
+            self.actual_serial = actual_serial
+
+            # Identify the connected model.
+            model_info = None
+
+            for uuid, info in self.MODEL_CHARACTERISTICS.items():
+                if client.services.get_characteristic(uuid) is not None:
+                    model_info = info
+                    break
+
+            if model_info is None:
+                raise RuntimeError(
+                    "Unrecognized Airthings model"
+                )
+
+            self.model_id = model_info["model_id"]
+            self.model_name = model_info["model"]
 
             sensor_char = client.services.get_characteristic(
                 self.sensors.sensor_uuid

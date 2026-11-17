@@ -11,9 +11,9 @@ __pycache__/
 device.json
 
 # Collected Airthings data
-history_poc/*.json
-history_poc/*.jsonl
-history_poc/*.tmp
+history/*.json
+history/*.jsonl
+history/*.tmp
 
 # Editor settings
 .DS_Store
