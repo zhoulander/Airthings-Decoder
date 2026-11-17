@@ -1,0 +1,421 @@
+
+"""
+Generic Airthings Wave device class.
+
+BLE transport uses Bleak.
+Device-specific sensor decoding and history request formats
+are implemented by individual model classes.
+"""
+
+import struct
+
+from bleak import BleakClient, BleakScanner
+
+
+class WaveGeneric:
+
+    SERIAL_UUID = "00002a25-0000-1000-8000-00805f9b34fb"
+
+    DISCOVERY_TIMEOUT = 3.0
+    CONNECTION_TIMEOUT = 20.0
+
+    # Model classes configure their history characteristics.
+    HISTORY_COMMAND_UUID = None
+    HISTORY_DATA_UUID = None
+
+    class Sensors:
+
+        NUMBER_OF_SENSORS = 1
+
+        def __init__(self):
+            self.sensor_version = None
+            self.sensor_data = [None] * self.NUMBER_OF_SENSORS
+            self.sensor_units = [None] * self.NUMBER_OF_SENSORS
+            self.sensor_names = [None] * self.NUMBER_OF_SENSORS
+            self.sensor_classes = [None] * self.NUMBER_OF_SENSORS
+            self.sensor_format = None
+            self.sensor_uuid = None
+
+        def getValue(self, sensor_index):
+            return self.sensor_data[sensor_index]
+
+        def getUnit(self, sensor_index):
+            return self.sensor_units[sensor_index]
+
+        def conv2radon(self, radon_raw):
+            if 0 <= radon_raw <= 16383:
+                return radon_raw
+            return "N/A"
+
+        def set(self, raw_data):
+            raise NotImplementedError(
+                "Sensor decoding must be implemented by the device class."
+            )
+
+    def __init__(self, SerialNumber, MAC=None):
+        self.SN = str(SerialNumber).strip()
+        self.MacAddr = MAC
+
+        self.sensors = self.Sensors()
+
+        self.client = None
+        self.periph = None
+        self.curr_val_char = None
+
+    # =======================================
+    # Serial number utilities
+    # =======================================
+
+    @staticmethod
+    def _normalize_serial(serial):
+        serial = str(serial).strip()
+
+        if serial.isdigit():
+            return str(int(serial))
+
+        return serial
+
+    @classmethod
+    def _serials_match(cls, first, second):
+        return (
+            cls._normalize_serial(first)
+            == cls._normalize_serial(second)
+        )
+
+    @staticmethod
+    def parseSerialNumber(manufacturer_data):
+        """Decode an Airthings serial number from manufacturer bytes."""
+
+        if manufacturer_data is None:
+            return "Unknown"
+
+        try:
+            if isinstance(manufacturer_data, str):
+                data = bytes.fromhex(manufacturer_data)
+            else:
+                data = bytes(manufacturer_data)
+
+            # Handle payloads that include the company identifier.
+            if len(data) >= 6 and data[:2] == b"\x34\x03":
+                data = data[2:]
+
+            if len(data) < 4:
+                return "Unknown"
+
+            return int.from_bytes(data[:4], "little")
+
+        except (TypeError, ValueError):
+            return "Unknown"
+
+    # =======================================
+    # BLE discovery
+    # =======================================
+
+    async def discover(self):
+        """Find the device using its advertised Airthings serial number."""
+
+        print(f"Scanning for device {self.SN}...")
+
+        discovered = await BleakScanner.discover(
+            timeout=self.DISCOVERY_TIMEOUT,
+            return_adv=True
+        )
+
+        for address, (device, advertisement) in discovered.items():
+
+            manufacturer_data = advertisement.manufacturer_data
+            payload = manufacturer_data.get(0x0334)
+
+            if payload is None:
+                continue
+
+            serial = self.parseSerialNumber(payload)
+
+            if serial == "Unknown":
+                continue
+
+            if self._serials_match(serial, self.SN):
+                self.MacAddr = address
+                print(f"Found {self.SN} at {address}")
+                return address
+
+        raise RuntimeError(
+            f"Could not find Airthings device {self.SN}. "
+            "Check the serial number and ensure it is advertising."
+        )
+
+    # =======================================
+    # Connection management
+    # =======================================
+
+    async def connect(self):
+
+        if self.client is not None and self.client.is_connected:
+            return
+
+        if self.MacAddr is None:
+            await self.discover()
+
+        client = BleakClient(
+            self.MacAddr,
+            timeout=self.CONNECTION_TIMEOUT
+        )
+
+        try:
+            await client.connect()
+
+            if not client.is_connected:
+                raise RuntimeError(
+                    f"Could not connect to {self.MacAddr}"
+                )
+
+            # Services are available after a successful connection.
+            serial_char = client.services.get_characteristic(
+                self.SERIAL_UUID
+            )
+
+            if serial_char is not None:
+                actual_serial = (
+                    await client.read_gatt_char(serial_char)
+                ).decode("ascii").strip("\x00").strip()
+
+                if not self._serials_match(actual_serial, self.SN):
+                    raise RuntimeError(
+                        f"Serial mismatch: expected {self.SN}, "
+                        f"device reports {actual_serial}"
+                    )
+
+            sensor_char = client.services.get_characteristic(
+                self.sensors.sensor_uuid
+            )
+
+            if sensor_char is None:
+                raise RuntimeError(
+                    f"Sensor characteristic "
+                    f"{self.sensors.sensor_uuid} not found"
+                )
+
+            self.client = client
+            self.periph = client
+            self.curr_val_char = sensor_char
+
+            print(f"Connected to Airthings device {self.SN}")
+
+        except Exception:
+            if client.is_connected:
+                await client.disconnect()
+            raise
+
+    async def read(self):
+
+        if self.client is None or not self.client.is_connected:
+            raise RuntimeError("Device is not connected.")
+
+        if self.curr_val_char is None:
+            raise RuntimeError("Sensor characteristic is unavailable.")
+
+        raw_data = await self.client.read_gatt_char(
+            self.curr_val_char
+        )
+
+        try:
+            unpacked = struct.unpack(
+                self.sensors.sensor_format,
+                raw_data
+            )
+        except struct.error as exc:
+            raise ValueError(
+                f"Unexpected sensor data length: {len(raw_data)} bytes"
+            ) from exc
+
+        return self.sensors.set(unpacked)
+
+    async def disconnect(self):
+
+        if self.client is not None:
+            if self.client.is_connected:
+                await self.client.disconnect()
+
+        self.client = None
+        self.periph = None
+        self.curr_val_char = None
+
+    # =======================================
+    # Generic history collection
+    # =======================================
+
+    def build_history_request(self, requested_blocks):
+        """
+        Model-specific history request builder.
+
+        Subclasses must implement this method and return the
+        raw command payload for the requested number of blocks.
+        """
+        raise NotImplementedError(
+            "This device does not implement a history request."
+        )
+
+    async def collect_history(
+        self,
+        requested_blocks,
+        timeout=None
+    ):
+        """
+        Collect a requested number of history blocks.
+
+        Returns raw packets and command responses.
+        Does not decode or save history.
+
+        Partial results are returned if the collection times out.
+        """
+
+        if not isinstance(requested_blocks, int):
+            raise TypeError("requested_blocks must be an integer")
+
+        if not 1 <= requested_blocks <= 65536:
+            raise ValueError(
+                "requested_blocks must be between 1 and 65536"
+            )
+
+        if not self.HISTORY_COMMAND_UUID or not self.HISTORY_DATA_UUID:
+            raise NotImplementedError(
+                "History characteristic UUIDs are not configured."
+            )
+
+        # Let the device model construct its own protocol request.
+        request = self.build_history_request(requested_blocks)
+
+        if not isinstance(request, bytes):
+            raise TypeError(
+                "build_history_request() must return bytes"
+            )
+
+        connected_here = (
+            self.client is None or not self.client.is_connected
+        )
+
+        if connected_here:
+            await self.connect()
+
+        packets = []
+        seen_packets = set()
+        command_responses = []
+
+        history_complete = __import__("asyncio").Event()
+
+        def command_handler(sender, data):
+            raw = bytes(data)
+            command_responses.append(raw)
+
+            print(
+                f"History command response: {raw.hex(' ')}",
+                flush=True
+            )
+
+        def history_handler(sender, data):
+            raw = bytes(data)
+
+            # Generic exact-packet deduplication.
+            if raw in seen_packets:
+                return
+
+            seen_packets.add(raw)
+            packets.append(raw)
+
+            print(
+                f"Received history block "
+                f"[{len(packets)}/{requested_blocks}]",
+                flush=True
+            )
+
+            if len(packets) >= requested_blocks:
+                history_complete.set()
+
+        command_notify_started = False
+        history_notify_started = False
+
+        try:
+            client = self.client
+
+            if client.services.get_characteristic(
+                self.HISTORY_COMMAND_UUID
+            ) is None:
+                raise RuntimeError(
+                    "History command characteristic not found"
+                )
+
+            if client.services.get_characteristic(
+                self.HISTORY_DATA_UUID
+            ) is None:
+                raise RuntimeError(
+                    "History data characteristic not found"
+                )
+
+            await client.start_notify(
+                self.HISTORY_COMMAND_UUID,
+                command_handler
+            )
+            command_notify_started = True
+
+            await client.start_notify(
+                self.HISTORY_DATA_UUID,
+                history_handler
+            )
+            history_notify_started = True
+
+            print(
+                f"Requesting {requested_blocks} history blocks...",
+                flush=True
+            )
+
+            await client.write_gatt_char(
+                self.HISTORY_COMMAND_UUID,
+                request,
+                response=True
+            )
+
+            if timeout is None:
+                timeout = max(
+                    60,
+                    min(2400, requested_blocks * 0.3)
+                )
+
+            try:
+                await __import__("asyncio").wait_for(
+                    history_complete.wait(),
+                    timeout=timeout
+                )
+
+            except __import__("asyncio").TimeoutError:
+                print(
+                    "History collection timed out. "
+                    "Returning blocks received so far.",
+                    flush=True
+                )
+
+            # Allow notifications already in flight to arrive.
+            await __import__("asyncio").sleep(0.5)
+
+        finally:
+            if self.client is not None and self.client.is_connected:
+
+                if history_notify_started:
+                    await self.client.stop_notify(
+                        self.HISTORY_DATA_UUID
+                    )
+
+                if command_notify_started:
+                    await self.client.stop_notify(
+                        self.HISTORY_COMMAND_UUID
+                    )
+
+            if connected_here:
+                await self.disconnect()
+
+        return {
+            "requested_blocks": requested_blocks,
+            "received_blocks": len(packets),
+            "complete": len(packets) >= requested_blocks,
+            "packets": packets,
+            "command_responses": command_responses
+        }
