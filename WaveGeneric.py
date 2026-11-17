@@ -317,6 +317,7 @@ class WaveGeneric:
 
         history_complete = asyncio.Event()
         device_confirmed = False
+        timed_out = False
 
         def command_handler(sender, data):
             nonlocal device_confirmed
@@ -416,6 +417,8 @@ class WaveGeneric:
                 )
 
             except asyncio.TimeoutError:
+                timed_out = True
+
                 print(
                     "History collection timed out. "
                     "Returning blocks received so far.",
@@ -444,10 +447,9 @@ class WaveGeneric:
         return {
             "requested_blocks": requested_blocks,
             "received_blocks": len(packets),
-            "complete": (
-                len(packets) >= requested_blocks or device_confirmed
-            ),
+            "complete": len(packets) >= requested_blocks,
             "device_confirmed": device_confirmed,
+            "timed_out": timed_out,
             "packets": packets,
             "command_responses": command_responses
         }
