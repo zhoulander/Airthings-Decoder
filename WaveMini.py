@@ -151,6 +151,23 @@ class WaveMini(WaveGeneric):
 
         return response_count == requested_blocks
 
+    def get_history_packet_identity(self, packet):
+        """
+        Identify a Wave Mini history block by its ID and timestamp.
+
+        Block IDs can wrap, so the timestamp is also required.
+        """
+
+        packet = bytes(packet)
+
+        if len(packet) < 8:
+            return packet
+
+        block_id = packet[0]
+        block_timestamp = struct.unpack_from("<I", packet,4)[0]
+
+        return (block_id, block_timestamp)
+
     # =======================================
     # History decoder
     # =======================================
