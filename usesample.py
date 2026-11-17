@@ -17,7 +17,7 @@ async def main():
         print(mini.sensors.sensor_data)
 
         # Three history blocks
-       # await mini.collect_history(requested_blocks=3)
+        await mini.collect_history(requested_blocks=3)
 
         # ACP poll
         await mini.collect_acp()

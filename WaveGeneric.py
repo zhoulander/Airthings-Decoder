@@ -7,6 +7,7 @@ Device-specific sensor decoding and history request formats
 are implemented by individual model classes.
 """
 
+import asyncio
 import struct
 
 from bleak import BleakClient, BleakScanner
@@ -244,6 +245,10 @@ class WaveGeneric:
     # Generic history collection
     # =======================================
 
+    def get_history_packet_identity(self, packet):
+        """Return the identity used to deduplicate a history packet."""
+        return bytes(packet)
+
     def build_history_request(self, requested_blocks):
         """
         Model-specific history request builder.
@@ -254,6 +259,15 @@ class WaveGeneric:
         raise NotImplementedError(
             "This device does not implement a history request."
         )
+
+    def is_history_complete_response(self, data, requested_blocks):
+        """
+        Model-specific hook.
+
+        Returns True when a command notification indicates that
+        the requested history transfer is complete.
+        """
+        return False
 
     async def collect_history(
         self,
@@ -301,9 +315,12 @@ class WaveGeneric:
         seen_packets = set()
         command_responses = []
 
-        history_complete = __import__("asyncio").Event()
+        history_complete = asyncio.Event()
+        device_confirmed = False
 
         def command_handler(sender, data):
+            nonlocal device_confirmed
+
             raw = bytes(data)
             command_responses.append(raw)
 
@@ -312,14 +329,26 @@ class WaveGeneric:
                 flush=True
             )
 
+            if self.is_history_complete_response(raw, requested_blocks):
+                device_confirmed = True
+
+                print(
+                    "Device signalled history completion.",
+                    flush=True
+                )
+
+                history_complete.set()
+
         def history_handler(sender, data):
             raw = bytes(data)
 
             # Generic exact-packet deduplication.
-            if raw in seen_packets:
+            identity = self.get_history_packet_identity(raw)
+
+            if identity in seen_packets:
                 return
 
-            seen_packets.add(raw)
+            seen_packets.add(identity)
             packets.append(raw)
 
             print(
@@ -381,12 +410,12 @@ class WaveGeneric:
                 )
 
             try:
-                await __import__("asyncio").wait_for(
+                await asyncio.wait_for(
                     history_complete.wait(),
                     timeout=timeout
                 )
 
-            except __import__("asyncio").TimeoutError:
+            except asyncio.TimeoutError:
                 print(
                     "History collection timed out. "
                     "Returning blocks received so far.",
@@ -394,7 +423,7 @@ class WaveGeneric:
                 )
 
             # Allow notifications already in flight to arrive.
-            await __import__("asyncio").sleep(0.5)
+            await asyncio.sleep(0.5)
 
         finally:
             if self.client is not None and self.client.is_connected:
@@ -415,7 +444,10 @@ class WaveGeneric:
         return {
             "requested_blocks": requested_blocks,
             "received_blocks": len(packets),
-            "complete": len(packets) >= requested_blocks,
+            "complete": (
+                len(packets) >= requested_blocks or device_confirmed
+            ),
+            "device_confirmed": device_confirmed,
             "packets": packets,
             "command_responses": command_responses
         }

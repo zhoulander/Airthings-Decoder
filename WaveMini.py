@@ -136,6 +136,21 @@ class WaveMini(WaveGeneric):
             0
         )
 
+    def is_history_complete_response(self, data, requested_blocks):
+        """
+        Wave Mini history completion response.
+
+        The final two bytes contain the confirmed block count
+        in big-endian order.
+        """
+
+        if len(data) < 4:
+            return False
+
+        response_count = int.from_bytes(data[-2:], "big")
+
+        return response_count == requested_blocks
+
     # =======================================
     # History decoder
     # =======================================
