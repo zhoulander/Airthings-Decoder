@@ -1,0 +1,25 @@
+{
+    "devices": [
+        {
+            "serial": "009661",
+            "model": "WaveMini",
+            "model_id": 2920,
+            "mac": "C5D87590-60CE-0A72-F5C5-C6FE5CA1F85B",
+            "name": "Wave Mini"
+        },
+        {
+            "serial": "008654",
+            "model": "WavePlus",
+            "model_id": 2930,
+            "mac": "124FB521-A83A-C0E8-A204-AB7093CCC90A",
+            "name": "Wave Plus"
+        },
+        {
+            "serial": "013586",
+            "model": "WavePlus",
+            "model_id": 2930,
+            "mac": "E7698424-25FE-BAB8-71F2-F20629CADE8A",
+            "name": "Wave Plus"
+        }
+    ]
+}

@@ -7,12 +7,14 @@ venv/
 __pycache__/
 *.py[cod]
 
+# Old test code
+Old/
+
 # Device-specific configuration
 device.json
 
 # Collected Airthings data
 history/*.json
-history/*.jsonl
 history/*.tmp
 
 # Editor settings

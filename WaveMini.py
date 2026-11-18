@@ -14,6 +14,9 @@ class WaveMini(WaveGeneric):
     # Device characteristics
     # =======================================
 
+    MODEL_NAME = "Wave Mini"
+    MODEL_ID = 2920
+
     SERVICE_UUID = "b42e3882-ade7-11e4-89d3-123b93f75cba"
     ACP_CHARACTERISTIC_UUID = "b42e3ef4-ade7-11e4-89d3-123b93f75cba"
     HISTORY_DATA_CHARACTERISTIC_UUID = "b42e41c4-ade7-11e4-89d3-123b93f75cba"
@@ -26,10 +29,12 @@ class WaveMini(WaveGeneric):
     # =======================================
 
     MODE = 2
-    HOURS = 0 #Place holder unknown function in Mini
+    HOURS = 168 #  Protocol field. Purpose not fully understood for mini
 
     ROUTINE_PACKETS = 3
-    FULL_PACKETS = 8192
+    # Request up to 5000 packets (~208 days).
+    # Packets beyond available history are returned as empty notifications.
+    FULL_PACKETS = 5000 
 
     RECORDS_PER_PACKET = 12
     PACKET_DURATION_MINUTES = 60
@@ -101,6 +106,23 @@ class WaveMini(WaveGeneric):
             )
         }
 
+    def report_history_packet(
+        self,
+        packet,
+        received,
+        requested
+    ):
+        """Report a received Wave Mini history block."""
+
+        packet = bytes(packet)
+
+        print(
+            f"Received block {packet[0]:02x} "
+            f"({packet[3]} records) "
+            f"[{received}/{requested}]",
+            flush=True
+        )
+
     # =======================================
     # History request builder
     # =======================================
@@ -117,20 +139,59 @@ class WaveMini(WaveGeneric):
             0
         )
 
+    def handle_history_command(self, data):
+        """Decode the Wave Mini history command response."""
+
+        data = bytes(data)
+
+        if len(data) < 4:
+            return {
+                "status": "unknown",
+                "raw": data.hex(" ")
+            }
+
+        command = data[0]
+        status = data[1]
+        reported_packets = int.from_bytes(data[-2:], "big")
+
+        if command == 0x01 and status == 0x00:
+            return {
+                "status": "success",
+                "reported_packets": reported_packets,
+                "raw": data.hex(" ")
+            }
+
+        if command == 0x01:
+            return {
+                "status": "error",
+                "status_code": status,
+                "reported_packets": reported_packets,
+                "raw": data.hex(" ")
+            }
+
+        return {
+            "status": "unknown",
+            "raw": data.hex(" ")
+        }
+
     def is_history_complete_response(self, data, requested_blocks):
         """
-        Wave Mini history completion response.
+        Wave Mini reports how many history blocks are available.
 
-        The final two bytes contain the confirmed block count
-        in big-endian order.
+        The reported count may be smaller than the requested count.
         """
+
+        data = bytes(data)
 
         if len(data) < 4:
             return False
 
+        if data[0] != 0x01 or data[1] != 0x00:
+            return False
+
         response_count = int.from_bytes(data[-2:], "big")
 
-        return response_count == requested_blocks
+        return 0 <= response_count <= requested_blocks
 
     def get_history_packet_identity(self, packet):
         """
@@ -253,22 +314,34 @@ class WaveMini(WaveGeneric):
 
     async def collect_history(
         self,
-        hours,
+        hours=1,
+        full=False,
         timeout=None,
         history_file=None
     ):
         """
-        Collect a requested number of hours of Mini history.
-
-        Converts hours into packets, delegates BLE transfer
-        to WaveGeneric, decodes the packets, and saves history.
+        Collect requested or full Wave Mini history.
         """
 
-        requested_packets = self.calculate_history_packets(hours)
+        if full:
+            requested_packets = self.FULL_PACKETS
+            hours = requested_packets
+        else:
+            if hours is None:
+                raise ValueError("Specify hours or use full=True")
+
+            requested_packets = self.calculate_history_packets(hours)
 
         transfer = await super().collect_history(
             requested_blocks=requested_packets,
             timeout=timeout
+        )
+
+        # Device confirmation also means the requested transfer is complete,
+        # even when fewer packets were available than requested.
+        transfer["complete"] = (
+            transfer["complete"]
+            or transfer["device_confirmed"]
         )
 
         blocks = [

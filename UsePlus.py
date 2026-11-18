@@ -1,6 +1,7 @@
 
 import asyncio
 
+
 from WavePlus import WavePlus
 
 
@@ -29,6 +30,7 @@ async def main():
 
         # Retrieve three hours of history
         await plus.collect_history(hours=3)
+#        await plus.collect_history(full=True)
 
     finally:
         await plus.disconnect()

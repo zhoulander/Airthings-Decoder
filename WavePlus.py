@@ -3,6 +3,7 @@
 """Airthings Wave+ device implementation."""
 
 import asyncio
+from importlib.metadata import metadata
 import struct
 from datetime import datetime, timezone
 
@@ -14,6 +15,9 @@ class WavePlus(WaveGeneric):
     # =======================================
     # Device characteristics
     # =======================================
+
+    MODEL_NAME = "Wave Plus"
+    MODEL_ID = 2930
 
     #SERVICE_UUID = "b42e2910-ade7-11e4-89d3-123b93f75cba"
     SERVICE_UUID = "b42e1c08-ade7-11e4-89d3-123b93f75cba"
@@ -38,16 +42,36 @@ class WavePlus(WaveGeneric):
 
     def handle_history_command(self, data):
         """
-        Process Wave+ history command acknowledgements.
+        Process Wave+ history command responses.
         """
 
         data = bytes(data)
 
-        if len(data) == 6 and data[:2] == bytes([0x01, 0x00]):
-            self.reported_packets = struct.unpack("<I", data[2:6])[0]
-            return self.reported_packets
+        if len(data) != 6:
+            return {
+                "status": "unknown",
+                "raw": data.hex(" ")
+            }
 
-        return None
+        command = data[0]
+        status = data[1]
+        value = struct.unpack("<I", data[2:6])[0]
+
+        if command == 0x01 and status == 0x00:
+            self.reported_packets = value
+            return {
+                "status": "success",
+                "reported_packets": value,
+                "raw": data.hex(" ")
+            }
+
+        return {
+            "status": "error",
+            "command": command,
+            "status_code": status,
+            "value": value,
+            "raw": data.hex(" ")
+        }
 
     # =======================================
     # Sensor definitions
@@ -500,12 +524,6 @@ class WavePlus(WaveGeneric):
     # =======================================
 
     def build_history_request(self, requested_blocks):
-        """
-        Build the Wave+ history request.
-
-        The requested hours are determined by collect_history()
-        using the metadata response.
-        """
 
         if not hasattr(self, "_history_request_hours"):
             raise RuntimeError(
@@ -532,11 +550,6 @@ class WavePlus(WaveGeneric):
     # =======================================
     # History packet validation
     # =======================================
-
-    def is_valid_history_packet(self, packet):
-        """Validate a Wave+ history packet."""
-
-        return len(packet) == self.HISTORY_PACKET_LENGTH
 
     def get_history_packet_identity(self, packet):
         """
@@ -738,15 +751,15 @@ class WavePlus(WaveGeneric):
                 raise TypeError("hours must be an integer")
 
             if hours <= 0:
-                raise ValueError(
-                    "hours must be greater than zero"
-                )
+                raise ValueError("hours must be greater than zero")
 
         # -----------------------------------
         # Retrieve device metadata
         # -----------------------------------
 
         metadata = await self.get_history_metadata()
+        print("\nRAW HISTORY METADATA:")
+        print(metadata)
 
         available_blocks = metadata["num_records"]
 
@@ -760,25 +773,22 @@ class WavePlus(WaveGeneric):
         # -----------------------------------
 
         if full:
-
-            requested_hours = available_blocks - 1
             requested_blocks = available_blocks
-
+            requested_hours = requested_blocks - 1
         else:
-
-            requested_hours = hours
-
             requested_blocks = min(
                 available_blocks,
                 hours + 1
             )
+            requested_hours = requested_blocks - 1
+
 
         self._history_request_hours = requested_hours
 
         print("========== WAVE+ HISTORY REQUEST ==========")
 
         print(
-            f"Available history blocks: {available_blocks}"
+            f"Metadata: {available_blocks}"
         )
 
         print(
@@ -811,9 +821,15 @@ class WavePlus(WaveGeneric):
         # Decode packets
         # -----------------------------------
 
+        valid_packets = [
+            packet
+            for packet in transfer["packets"]
+            if self.get_history_packet_identity(packet) != (0, 0)
+        ]
+
         blocks = [
             self.decode_history_block(packet)
-            for packet in transfer["packets"]
+            for packet in valid_packets
         ]
 
         blocks.sort(
@@ -839,6 +855,7 @@ class WavePlus(WaveGeneric):
             "requested_blocks": requested_blocks,
             "available_blocks": available_blocks,
             "last_poll_received_blocks": len(blocks),
+            "last_poll_sentinel_packets": len(transfer["packets"]) - len(valid_packets),
             "metadata": metadata,
             "command_responses": command_responses,
             "reported_packets": reported_packets,
@@ -859,18 +876,68 @@ class WavePlus(WaveGeneric):
 
         print("========== WAVE+ HISTORY SUMMARY ==========")
 
+        print(f"Metadata record count: {available_blocks}")
+        print(f"Requested blocks: {requested_blocks}")
+
+        print("\n--- BLE Transfer ---")
+
         print(
-            f"Available history blocks: {available_blocks}"
+            f"Notifications received: "
+            f"{transfer['notification_count']}/{requested_blocks}"
         )
 
         print(
-            f"Requested blocks: {requested_blocks}"
+            f"Unique raw packets received: "
+            f"{transfer['received_blocks']}"
         )
 
         print(
-            f"Blocks received this poll: "
-            f"{transfer['received_blocks']}/{requested_blocks}"
+            f"Duplicate notifications: "
+            f"{transfer['duplicate_count']}"
         )
+
+        print(
+            f"Device reported packets: "
+            f"{transfer['reported_blocks']}"
+        )
+
+        print(
+            f"Notification complete: "
+            f"{transfer['notification_complete']}"
+        )
+
+        print(
+            f"Unique packet complete: "
+            f"{transfer['unique_complete']}"
+        )
+
+        print(
+            f"Request rejected: "
+            f"{transfer['request_rejected']}"
+        )
+
+        print(
+            f"Timed out: "
+            f"{transfer['timed_out']}"
+        )
+
+        print("\n--- Decoded History ---")
+
+        print(
+            f"Valid history blocks: {len(blocks)}"
+        )
+
+        print(
+            f"Empty sentinel packets: "
+            f"{len(transfer['packets']) - len(valid_packets)}"
+        )
+
+        print(
+            f"Valid readings decoded: "
+            f"{sum(block['record_count'] for block in blocks)}"
+        )
+
+        print("\n--- HistoryStore ---")
 
         print(
             f"Total unique blocks stored: "
@@ -881,9 +948,6 @@ class WavePlus(WaveGeneric):
             f"Total unique readings stored: "
             f"{result['retrieval']['total_records']}"
         )
-
-        print(f"Complete: {transfer['complete']}")
-        print(f"Device confirmed: {transfer['device_confirmed']}")
 
         print(
             f"Saved: "

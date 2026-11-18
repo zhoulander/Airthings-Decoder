@@ -8,6 +8,7 @@ are implemented by individual model classes.
 """
 
 import asyncio
+from curses import raw
 import struct
 import math
 import json
@@ -485,6 +486,20 @@ class WaveGeneric:
         """
         return False
 
+    def report_history_packet(
+        self,
+        packet,
+        received,
+        requested
+    ):
+        """Report a received history packet."""
+
+        print(
+            f"Received history block "
+            f"[{received}/{requested}]",
+            flush=True
+        )
+
     async def collect_history(
         self,
         requested_blocks,
@@ -528,19 +543,39 @@ class WaveGeneric:
             await self.connect()
 
         packets = []
-        seen_packets = set()
+        seen_packets = {}
         command_responses = []
+
+        notification_count = 0
+        duplicate_count = 0
 
         history_complete = asyncio.Event()
         device_confirmed = False
+        request_rejected = False
+        reported_blocks = None
         timed_out = False
 
         def command_handler(sender, data):
-            nonlocal device_confirmed
+            nonlocal device_confirmed, request_rejected, reported_blocks
 
             raw = bytes(data)
             command_responses.append(raw)
 
+            if hasattr(self, "handle_history_command"):
+                result = self.handle_history_command(raw)
+                print(f"Decoded history response: {result}", flush=True)
+
+                if result.get("status") == "error":
+                    request_rejected = True
+                    print(
+                        "Device rejected history request. Stopping collection.",
+                        flush=True
+                    )
+                    history_complete.set()
+                    return
+
+                if result.get("status") == "success":
+                    reported_blocks = result.get("reported_packets")
             print(
                 f"History command response: {raw.hex(' ')}",
                 flush=True
@@ -557,31 +592,56 @@ class WaveGeneric:
                 history_complete.set()
 
         def history_handler(sender, data):
+            nonlocal notification_count, duplicate_count
+
             raw = bytes(data)
 
             if not self.is_valid_history_packet(raw):
                 print(
-                    f"Ignoring invalid history packet "
-                    f"({len(raw)} bytes)",
+                    f"Ignoring invalid history packet ({len(raw)} bytes)",
                     flush=True
                 )
                 return
 
+            notification_count += 1
             identity = self.get_history_packet_identity(raw)
+            if identity == (0, 0):
+                nonzero = [
+                    (i, b)
+                    for i, b in enumerate(raw)
+                    if b != 0
+                ]
+
+                print(
+                    f"ZERO IDENTITY PACKET: "
+                    f"nonzero bytes={nonzero}",
+                    flush=True
+                )
 
             if identity in seen_packets:
+                duplicate_count += 1
+
+                original = seen_packets[identity]
+                identical = original == raw
+
+                print(
+                    f"DUPLICATE: {identity} | "
+                    f"identical={identical} | "
+                    f"notification #{notification_count}",
+                    flush=True
+                )
                 return
 
-            seen_packets.add(identity)
+            seen_packets[identity] = raw
             packets.append(raw)
 
-            print(
-                f"Received history block "
-                f"[{len(packets)}/{requested_blocks}]",
-                flush=True
+            self.report_history_packet(
+                raw,
+                len(packets),
+                requested_blocks
             )
-
-            if len(packets) >= requested_blocks:
+            
+            if notification_count >= requested_blocks:
                 history_complete.set()
 
         command_notify_started = False
@@ -670,9 +730,21 @@ class WaveGeneric:
         return {
             "requested_blocks": requested_blocks,
             "received_blocks": len(packets),
+            "notification_count": notification_count,
+            "duplicate_count": duplicate_count,
+
             "complete": len(packets) >= requested_blocks,
+            "notification_complete": (
+                notification_count >= requested_blocks
+                and not request_rejected
+            ),
+            "unique_complete": len(packets) >= requested_blocks,
+
             "device_confirmed": device_confirmed,
+            "reported_blocks": reported_blocks,
+            "request_rejected": request_rejected,
             "timed_out": timed_out,
+
             "packets": packets,
             "command_responses": command_responses
         }
