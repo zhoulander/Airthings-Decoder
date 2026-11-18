@@ -5,7 +5,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
-const state = { devices: [], config: {}, status: {}, jobs: {}, charts: {}, selected_serial: null };
+
 
 const PROJECT_DIR = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -312,7 +312,11 @@ function process_queue() {
   const args = build_query_args(job);
 
   const child = spawn(PYTHON, args, {
-    cwd: PROJECT_DIR
+    cwd: PROJECT_DIR,
+    env: {
+        ...process.env,
+        PYTHONUNBUFFERED: "1"
+    }
   });
 
   child.stdout.on("data", chunk => {
