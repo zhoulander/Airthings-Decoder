@@ -11,7 +11,7 @@ __pycache__/
 Old/
 
 # Device-specific configuration
-device.json
+devices.json
 
 # Collected Airthings data
 history/*.json

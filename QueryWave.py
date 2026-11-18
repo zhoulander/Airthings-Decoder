@@ -100,7 +100,7 @@ async def query_device(device_info, args):
             print(f"RSSI:    {rssi} dBm")
         else:
             print("RSSI:    Not detected during scan")
-            
+
         print("\nConnecting...")
 
         await sensor.connect()
@@ -178,6 +178,7 @@ async def get_device_rssi(target_address):
 # Main
 # --------------------------------------------------
 
+
 async def main():
 
     parser = argparse.ArgumentParser(
@@ -219,33 +220,41 @@ async def main():
 
     devices = load_devices()
 
+    # Apply command-line selection.
     selected = select_devices(
         devices,
         serial=args.serial,
-        model=args.model,
+        model=args.model
     )
 
+    # Exclude disabled devices (missing enabled defaults to True).
+    selected = [
+        device
+        for device in selected
+        if device.get("enabled", True) is not False
+    ]
+
     if not selected:
-        print("No matching devices found in devices.json.")
+        print("No enabled matching devices found in devices.json.")
         return
 
     print("=" * 55)
     print("AIRTHINGS QUERY")
     print("=" * 55)
     print(f"Registered devices: {len(devices)}")
-    print(f"Devices selected:  {len(selected)}")
-
-    # ----------------------------------------------
-    # Query devices one at a time
-    # ----------------------------------------------
+    print(f"Enabled devices selected: {len(selected)}")
 
     successful = 0
+
     for index, device_info in enumerate(selected):
 
         if index > 0:
-            print(f"\nWaiting {DEVICE_CONNECT_DELAY} seconds for Bluetooth...")
+            print(
+                f"\nWaiting {DEVICE_CONNECT_DELAY} seconds for Bluetooth..."
+            )
             await asyncio.sleep(DEVICE_CONNECT_DELAY)
 
+        print(f"\nQuerying {device_info.get('name')}...")
         await query_device(device_info, args)
         successful += 1
 
@@ -258,3 +267,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
