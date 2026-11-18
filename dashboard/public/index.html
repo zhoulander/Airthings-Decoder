@@ -4,9 +4,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Airthings Dashboard</title>
+<title>Airthings Dashboard v2</title>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0"></script>
 
 <style>
 :root {
@@ -33,36 +35,19 @@ body {
     font-family: system-ui, -apple-system, sans-serif;
 }
 
-header {
+header, .section-row, .controls, .top-status {
     display: flex;
     justify-content: space-between;
     align-items: center;
     flex-wrap: wrap;
-    gap: 16px;
-    margin-bottom: 24px;
+    gap: 12px;
 }
 
-h1 {
-    font-size: 25px;
-    margin: 0;
-    font-weight: 650;
-}
-
-h2 {
-    font-size: 17px;
-    margin: 0 0 16px;
-}
-
-h3 {
-    font-size: 14px;
-    margin: 0 0 10px;
-    color: var(--muted);
-    font-weight: 500;
-}
-
-small, .muted {
-    color: var(--muted);
-}
+header { margin-bottom: 24px; }
+h1 { font-size: 25px; margin: 0; font-weight: 650; }
+h2 { font-size: 17px; margin: 0; }
+h3 { font-size: 14px; margin: 0 0 8px; }
+small, .muted { color: var(--muted); }
 
 .panel {
     background: var(--panel);
@@ -73,10 +58,10 @@ small, .muted {
     min-width: 0;
 }
 
+.section-row { margin-bottom: 14px; }
+
 .top-status {
-    display: flex;
-    align-items: center;
-    gap: 12px;
+    justify-content: flex-end;
     color: var(--muted);
     font-size: 13px;
 }
@@ -88,14 +73,13 @@ small, .muted {
     display: inline-block;
     background: var(--muted);
 }
-
 .dot.online { background: var(--green); }
 .dot.error { background: var(--red); }
 .dot.busy { background: var(--yellow); }
 
 .device-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
     gap: 14px;
     margin-bottom: 18px;
 }
@@ -104,49 +88,44 @@ small, .muted {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 16px;
+    padding: 15px;
     cursor: pointer;
     transition: border-color .15s;
+    min-width: 0;
 }
-
-.device-card:hover,
-.device-card.selected {
-    border-color: var(--accent);
-}
-
-.device-card h3 {
-    color: var(--text);
-    font-size: 15px;
-    margin-bottom: 5px;
-}
+.device-card:hover, .device-card.selected { border-color: var(--accent); }
+.device-card h3 { font-size: 15px; }
 
 .device-meta {
     font-size: 12px;
     color: var(--muted);
-    margin-bottom: 12px;
+    margin: 5px 0 13px;
 }
 
-.device-metrics {
+.device-metrics, .metric-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+    gap: 9px;
 }
 
-.mini-metric {
+.mini-metric, .metric-card, .info-item {
     background: var(--panel2);
     border-radius: 8px;
-    padding: 9px;
+    padding: 10px;
+    min-width: 0;
 }
 
-.mini-metric .value {
-    font-size: 19px;
-    font-weight: 600;
-}
-
-.mini-metric .label {
-    font-size: 11px;
+.mini-metric .value { font-size: 19px; font-weight: 600; }
+.mini-metric .label, .metric-card .label, .info-item .label {
     color: var(--muted);
-    margin-top: 3px;
+    font-size: 11px;
+    margin-top: 4px;
+}
+
+.metric-card .value {
+    font-size: 22px;
+    font-weight: 650;
+    overflow-wrap: anywhere;
 }
 
 .badge {
@@ -157,7 +136,6 @@ small, .muted {
     background: var(--panel2);
     color: var(--muted);
 }
-
 .badge.enabled { color: var(--green); }
 .badge.disabled { color: var(--red); }
 
@@ -168,78 +146,80 @@ small, .muted {
     align-items: start;
 }
 
-.controls {
-    display: flex;
-    gap: 9px;
-    flex-wrap: wrap;
-    align-items: center;
-}
-
-button, select {
+button, select, input {
     background: var(--panel2);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 7px;
-    padding: 9px 12px;
+    padding: 9px 11px;
     font: inherit;
     font-size: 13px;
-}
-
-button {
-    cursor: pointer;
-}
-
-button:hover:not(:disabled) {
-    border-color: var(--accent);
-}
-
-button:disabled {
-    opacity: .4;
-    cursor: not-allowed;
-}
-
-button.primary {
-    background: #244c66;
-    border-color: #326b8e;
-}
-
-button.danger {
-    border-color: #754343;
-}
-
-select {
-    min-width: 150px;
-}
-
-.metric-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-    gap: 10px;
-}
-
-.metric-card {
-    background: var(--panel2);
-    border-radius: 9px;
-    padding: 13px;
     min-width: 0;
 }
 
-.metric-card .value {
-    font-size: 23px;
-    font-weight: 650;
-    overflow-wrap: anywhere;
-}
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .4; cursor: not-allowed; }
+button.primary { background: #244c66; border-color: #326b8e; }
+button.danger { border-color: #754343; }
 
-.metric-card .label {
-    font-size: 12px;
-    color: var(--muted);
-    margin-top: 4px;
+input[type="checkbox"] {
+    accent-color: var(--accent);
+    width: 16px;
+    height: 16px;
 }
 
 .chart-wrap {
     position: relative;
-    height: 360px;
     width: 100%;
+    height: 360px;
+}
+
+.chart-note {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 12px;
+}
+
+.info-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+}
+
+.info-item .value {
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+
+.device-management {
+    display: grid;
+    gap: 10px;
+}
+
+.management-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px;
+    align-items: center;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--border);
+}
+.management-row:last-child { border-bottom: 0; }
+
+.compare-devices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin: 10px 0 15px;
+}
+
+.compare-devices label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--muted);
 }
 
 .job-output {
@@ -259,45 +239,11 @@ select {
     border-bottom: 1px solid var(--border);
     font-size: 13px;
 }
-
 .job-line:last-child { border: 0; }
-
-.section-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-bottom: 14px;
-}
-
-.info-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-}
-
-.info-item {
-    background: var(--panel2);
-    padding: 11px;
-    border-radius: 8px;
-    min-width: 0;
-}
-
-.info-item .value {
-    font-size: 14px;
-    overflow-wrap: anywhere;
-}
-
-.info-item .label {
-    font-size: 11px;
-    color: var(--muted);
-    margin-bottom: 4px;
-}
 
 .empty {
     color: var(--muted);
-    padding: 24px 4px;
+    padding: 22px 4px;
     text-align: center;
 }
 
@@ -322,10 +268,9 @@ footer {
     <div>
         <h1>Airthings Dashboard</h1>
         <div class="muted" style="font-size:13px;margin-top:4px">
-            Environmental monitoring
+            Environmental monitoring · Dashboard v2
         </div>
     </div>
-
     <div class="top-status">
         <span class="dot" id="server-dot"></span>
         <span id="server-status">Connecting...</span>
@@ -335,7 +280,7 @@ footer {
 
 <section>
     <div class="section-row">
-        <h2>Devices</h2>
+        <h2>Fleet overview</h2>
         <span class="muted" id="device-count"></span>
     </div>
     <div class="device-grid" id="device-grid">
@@ -344,35 +289,27 @@ footer {
 </section>
 
 <div class="layout">
-
 <main>
 
     <section class="panel">
         <div class="section-row">
             <div>
-                <h2 id="selected-name">Select a device</h2>
-                <div class="muted" id="selected-meta"></div>
+                <h2>Compare devices</h2>
+                <div class="muted" style="font-size:12px;margin-top:4px">
+                    Select devices to compare the same measurement
+                </div>
             </div>
-
-            <select id="device-select">
-                <option value="">Select device</option>
-            </select>
-        </div>
-
-        <div class="metric-grid" id="latest-metrics">
-            <div class="empty">Select a device to view its readings.</div>
-        </div>
-    </section>
-
-    <section class="panel">
-        <div class="section-row">
-            <h2>History</h2>
             <div class="controls">
-                <select id="metric-select">
-                    <option value="">Select measurement</option>
+                <select id="compare-metric">
+                    <option value="temperature_c">Temperature</option>
+                    <option value="humidity_pct">Humidity</option>
+                    <option value="pressure_hpa">Pressure</option>
+                    <option value="voc">VOC</option>
+                    <option value="co2_ppm">CO₂</option>
+                    <option value="radon_st">Radon short-term</option>
+                    <option value="radon_lt">Radon long-term</option>
                 </select>
-
-                <select id="range-select">
+                <select id="compare-range">
                     <option value="24">24 hours</option>
                     <option value="72">3 days</option>
                     <option value="168">7 days</option>
@@ -382,17 +319,68 @@ footer {
             </div>
         </div>
 
+        <div class="compare-devices" id="compare-devices"></div>
+
+        <div class="controls" style="margin-bottom:12px">
+            <button id="compare-refresh" class="primary">Update comparison</button>
+            <button id="compare-reset">Reset zoom</button>
+            <span class="muted" style="font-size:12px">
+                Drag to zoom · Shift + drag to pan
+            </span>
+        </div>
+
+        <div class="chart-wrap">
+            <canvas id="compare-chart"></canvas>
+        </div>
+        <div class="chart-note" id="compare-info">
+            Choose devices and a measurement.
+        </div>
+    </section>
+
+    <section class="panel">
+        <div class="section-row">
+            <div>
+                <h2 id="selected-name">Device history</h2>
+                <div class="muted" id="selected-meta" style="font-size:12px;margin-top:4px">
+                    Select a device card to inspect its history
+                </div>
+            </div>
+            <select id="device-select">
+                <option value="">Select device</option>
+            </select>
+        </div>
+
+        <div class="metric-grid" id="latest-metrics">
+            <div class="empty">Select a device to view its readings.</div>
+        </div>
+
+        <div class="section-row" style="margin-top:22px">
+            <h3 style="margin:0">Individual history</h3>
+            <div class="controls">
+                <select id="history-metric">
+                    <option value="">Select measurement</option>
+                </select>
+                <select id="history-range">
+                    <option value="24">24 hours</option>
+                    <option value="72">3 days</option>
+                    <option value="168">7 days</option>
+                    <option value="720">30 days</option>
+                    <option value="all">All history</option>
+                </select>
+                <button id="history-reset">Reset zoom</button>
+            </div>
+        </div>
+
         <div class="chart-wrap">
             <canvas id="history-chart"></canvas>
         </div>
-
-        <div class="muted" id="chart-info" style="font-size:12px;margin-top:12px">
+        <div class="chart-note" id="history-info">
             Select a device and measurement.
         </div>
     </section>
 
     <section class="panel">
-        <h2>Device details</h2>
+        <h2 style="margin-bottom:14px">Device details</h2>
         <div class="info-grid" id="device-details">
             <div class="empty">No device selected.</div>
         </div>
@@ -400,39 +388,46 @@ footer {
 
     <section class="panel" id="acp-panel" hidden>
         <div class="section-row">
-            <h2>Wave Mini ACP</h2>
+            <h2>ACP response data</h2>
             <span class="muted" id="acp-count"></span>
         </div>
         <div class="metric-grid" id="acp-metrics"></div>
-        <div class="muted" id="acp-updated" style="font-size:12px;margin-top:12px"></div>
+        <div class="chart-note" id="acp-updated"></div>
     </section>
 
 </main>
 
 <aside>
-
     <section class="panel">
-        <h2>Collection controls</h2>
-
+        <h2 style="margin-bottom:14px">Collection controls</h2>
         <div style="display:grid;gap:9px">
             <button class="primary" id="query-device">Query selected device</button>
             <button id="full-device">Full history — selected</button>
             <button id="query-all">Query all enabled devices</button>
             <button id="full-all">Full history — all enabled</button>
         </div>
-
-        <div class="muted" id="query-note" style="font-size:12px;margin-top:12px">
+        <div class="chart-note" id="query-note">
             Queries run through the server queue.
         </div>
     </section>
 
     <section class="panel">
-        <h2>Collector status</h2>
+        <h2 style="margin-bottom:14px">Device management</h2>
+        <div class="device-management" id="device-management">
+            <div class="empty">Loading devices...</div>
+        </div>
+        <div class="chart-note">
+            Disabling a device keeps its registry entry and history.
+        </div>
+    </section>
+
+    <section class="panel">
+        <h2 style="margin-bottom:14px">Collector status</h2>
         <div id="collector-status" class="muted">Loading...</div>
     </section>
 
     <section class="panel">
-        <h2>Job queue</h2>
+        <h2 style="margin-bottom:14px">Job queue</h2>
         <div id="job-list" class="muted">No jobs yet.</div>
     </section>
 
@@ -443,100 +438,55 @@ footer {
         </div>
         <div class="job-output" id="job-output">Waiting for jobs...</div>
     </section>
-
 </aside>
 </div>
 
 <footer>
-    Airthings local dashboard · Data is read from local history files
+    Airthings local dashboard · Local history files · Actual samples only
 </footer>
 
 <script>
 "use strict";
 
 // --------------------------------------------------
-// State
+// State and definitions
 // --------------------------------------------------
 
 const state = {
     devices: [],
+    summaries: [],
     selected_serial: null,
     selected_device: null,
     records: [],
     acp: [],
-    chart: null,
+    compare_chart: null,
+    history_chart: null,
     jobs: null,
     status: null,
-    loading_device: false
+    compare_serials: new Set()
 };
 
 const METRICS = {
-    temperature_c: {
-        label: "Temperature",
-        unit: "°C",
-        decimals: 2
-    },
-    humidity_pct: {
-        label: "Humidity",
-        unit: "%",
-        decimals: 1
-    },
-    pressure_hpa: {
-        label: "Pressure",
-        unit: "hPa",
-        decimals: 2
-    },
-    voc: {
-        label: "VOC",
-        unit: "",
-        decimals: 0
-    },
-    voc_ppb: {
-        label: "VOC",
-        unit: "ppb",
-        decimals: 0
-    },
-    co2_ppm: {
-        label: "CO₂",
-        unit: "ppm",
-        decimals: 0
-    },
-    radon_st: {
-        label: "Radon short-term",
-        unit: "Bq/m³",
-        decimals: 0
-    },
-    radon_lt: {
-        label: "Radon long-term",
-        unit: "Bq/m³",
-        decimals: 0
-    },
-    illuminance_raw: {
-        label: "Illuminance",
-        unit: "raw",
-        decimals: 0
-    },
-    unknown2: {
-        label: "Unknown 2",
-        unit: "",
-        decimals: 0
-    },
-    flag: {
-        label: "Record flag",
-        unit: "",
-        decimals: 0
-    },
-    x3: {
-        label: "X3",
-        unit: "",
-        decimals: 2
-    },
-    x4: {
-        label: "X4",
-        unit: "",
-        decimals: 0
-    }
+    temperature_c: { label: "Temperature", unit: "°C", decimals: 2 },
+    humidity_pct: { label: "Humidity", unit: "%", decimals: 1 },
+    pressure_hpa: { label: "Pressure", unit: "hPa", decimals: 2 },
+    voc: { label: "VOC", unit: "", decimals: 0 },
+    voc_ppb: { label: "VOC", unit: "ppb", decimals: 0 },
+    co2_ppm: { label: "CO₂", unit: "ppm", decimals: 0 },
+    radon_st: { label: "Radon short-term", unit: "Bq/m³", decimals: 0 },
+    radon_lt: { label: "Radon long-term", unit: "Bq/m³", decimals: 0 },
+    illuminance_raw: { label: "Illuminance raw", unit: "", decimals: 0 },
+    unknown2: { label: "Unknown 2", unit: "", decimals: 0 },
+    flag: { label: "Record flag", unit: "", decimals: 0 },
+    x3: { label: "X3", unit: "", decimals: 2 },
+    x4: { label: "X4", unit: "", decimals: 0 }
 };
+
+const CHART_COLORS = [
+    "#62b5e5", "#65c995", "#e8bd67", "#d58be5",
+    "#e47c7c", "#80c9c2", "#a9a7f5", "#d6a77a",
+    "#a5c96b", "#e5a4c5"
+];
 
 // --------------------------------------------------
 // Helpers
@@ -544,26 +494,27 @@ const METRICS = {
 
 async function api_get(url) {
     const response = await fetch(url, { cache: "no-store" });
-
     if (!response.ok) {
         throw new Error(`${response.status} ${response.statusText}`);
     }
-
     return response.json();
 }
 
 async function api_post(url) {
-    const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" }
-    });
-
+    const response = await fetch(url, { method: "POST" });
     const result = await response.json();
+    if (!response.ok) throw new Error(result.error || response.statusText);
+    return result;
+}
 
-    if (!response.ok) {
-        throw new Error(result.error || response.statusText);
-    }
-
+async function api_patch(url, body) {
+    const response = await fetch(url, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || response.statusText);
     return result;
 }
 
@@ -581,36 +532,30 @@ function format_value(value, decimals = 1) {
     if (value === null || value === undefined || !Number.isFinite(Number(value))) {
         return "—";
     }
-
     return Number(value).toFixed(decimals);
 }
 
 function format_time(timestamp) {
     if (!timestamp) return "—";
-
     const date = new Date(timestamp);
-
-    if (Number.isNaN(date.getTime())) return "—";
-
-    return date.toLocaleString();
+    return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 }
 
 function is_enabled(device) {
     return device.enabled !== false;
 }
 
-function get_timestamp(record, device) {
-    // Wave+ has individual sample timestamps.
-    // Wave Mini currently has block-level timestamps.
+function metric_info(key) {
+    return METRICS[key] || { label: key, unit: "", decimals: 2 };
+}
+
+function get_record_timestamp(record, device) {
     const timestamp = device.model === "WavePlus"
         ? (record.timestamp ?? record.block_timestamp)
         : record.block_timestamp;
 
     const number = Number(timestamp);
-
-    return Number.isFinite(number) && number > 0
-        ? number * 1000
-        : null;
+    return Number.isFinite(number) && number > 0 ? number * 1000 : null;
 }
 
 function flatten_history(history, device) {
@@ -622,36 +567,105 @@ function flatten_history(history, device) {
         if (!Array.isArray(block.records)) continue;
 
         for (const record of block.records) {
-            const timestamp = get_timestamp(record, device);
-
+            const timestamp = get_record_timestamp(record, device);
             if (!timestamp) continue;
 
-            records.push({
-                ...record,
-                _timestamp_ms: timestamp
-            });
+            records.push({ ...record, _timestamp_ms: timestamp });
         }
     }
 
     records.sort((a, b) => a._timestamp_ms - b._timestamp_ms);
-
     return records;
 }
 
-function get_latest_record(records) {
+function latest_record(records) {
     return records.length ? records[records.length - 1] : null;
 }
 
-function get_metric_info(key) {
-    return METRICS[key] || {
-        label: key,
-        unit: "",
-        decimals: 2
+function add_metric_card(container, label, value, unit = "") {
+    const card = document.createElement("div");
+    card.className = "metric-card";
+    card.innerHTML = `
+        <div class="value">${escape_html(value)}
+            <span style="font-size:13px;color:var(--muted)">${escape_html(unit)}</span>
+        </div>
+        <div class="label">${escape_html(label)}</div>
+    `;
+    container.appendChild(card);
+}
+
+function create_chart_options() {
+    return {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        parsing: false,
+        normalized: false,
+        interaction: { mode: "nearest", intersect: false },
+        plugins: {
+            legend: {
+                labels: { color: "#cbd5e1" }
+            },
+            tooltip: {
+                callbacks: {
+                    title(items) {
+                        return items.length ? format_time(items[0].parsed.x) : "";
+                    }
+                }
+            },
+            zoom: {
+                pan: {
+                    enabled: true,
+                    mode: "x",
+                    modifierKey: "shift"
+                },
+                zoom: {
+                    mode: "x",
+                    drag: {
+                        enabled: true,
+                        backgroundColor: "rgba(98,181,229,0.15)",
+                        borderColor: "#62b5e5",
+                        borderWidth: 1
+                    },
+                    wheel: { enabled: false },
+                    pinch: { enabled: true }
+                }
+            }
+        },
+        scales: {
+            x: {
+                type: "linear",
+                ticks: {
+                    color: "#929eae",
+                    maxTicksLimit: 8,
+                    callback(value) {
+                        return new Date(value).toLocaleString([], {
+                            month: "short",
+                            day: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit"
+                        });
+                    }
+                },
+                grid: { color: "rgba(150,160,180,0.10)" }
+            },
+            y: {
+                ticks: { color: "#929eae" },
+                grid: { color: "rgba(150,160,180,0.10)" }
+            }
+        }
     };
 }
 
+function destroy_chart(key) {
+    if (state[key]) {
+        state[key].destroy();
+        state[key] = null;
+    }
+}
+
 // --------------------------------------------------
-// Device overview
+// Fleet overview
 // --------------------------------------------------
 
 function render_devices() {
@@ -659,28 +673,33 @@ function render_devices() {
     const select = document.getElementById("device-select");
 
     document.getElementById("device-count").textContent =
-        `${state.devices.length} registered`;
+        `${state.devices.length} registered · ${state.devices.filter(is_enabled).length} enabled`;
 
     grid.innerHTML = "";
     select.innerHTML = '<option value="">Select device</option>';
 
     for (const device of state.devices) {
+        const summary = state.summaries.find(
+            item => item.device.serial === device.serial
+        );
+
+        const latest = summary?.latest_record;
         const enabled = is_enabled(device);
 
         const option = document.createElement("option");
         option.value = device.serial;
         option.textContent =
             `${device.name || device.model} (${device.serial})${enabled ? "" : " — disabled"}`;
-
         select.appendChild(option);
 
         const card = document.createElement("div");
         card.className = "device-card";
-        if (device.serial === state.selected_serial) {
-            card.classList.add("selected");
-        }
+        if (device.serial === state.selected_serial) card.classList.add("selected");
 
-        card.dataset.serial = device.serial;
+        card.addEventListener("click", () => select_device(device.serial));
+
+        const temperature = latest?.temperature_c;
+        const humidity = latest?.humidity_pct;
 
         card.innerHTML = `
             <div style="display:flex;justify-content:space-between;gap:8px">
@@ -694,48 +713,119 @@ function render_devices() {
             </div>
             <div class="device-metrics">
                 <div class="mini-metric">
-                    <div class="value" data-card-metric="temperature_c">—</div>
+                    <div class="value">${format_value(temperature, 1)} °C</div>
                     <div class="label">Temperature</div>
                 </div>
                 <div class="mini-metric">
-                    <div class="value" data-card-metric="humidity_pct">—</div>
+                    <div class="value">${format_value(humidity, 1)} %</div>
                     <div class="label">Humidity</div>
                 </div>
             </div>
+            <div class="device-meta" style="margin:12px 0 0">
+                ${summary?.history?.record_count?.toLocaleString() || 0} history records
+            </div>
         `;
 
-        card.addEventListener("click", () => select_device(device.serial));
         grid.appendChild(card);
     }
 
     select.value = state.selected_serial || "";
+    render_management();
+    render_compare_devices();
 }
 
-function update_device_card(serial, records) {
-    const card = [...document.querySelectorAll(".device-card")]
-        .find(item => item.dataset.serial === serial);
+function render_management() {
+    const container = document.getElementById("device-management");
 
-    if (!card) return;
+    container.innerHTML = state.devices.map(device => `
+        <div class="management-row">
+            <div style="min-width:0">
+                <div style="font-size:13px;font-weight:600">
+                    ${escape_html(device.name || device.model)}
+                </div>
+                <div class="muted" style="font-size:11px">
+                    ${escape_html(device.model)} · ${escape_html(device.serial)}
+                </div>
+            </div>
+            <button data-rename="${escape_html(device.serial)}">Rename</button>
+            <button data-toggle="${escape_html(device.serial)}"
+                class="${is_enabled(device) ? "danger" : "primary"}">
+                ${is_enabled(device) ? "Disable" : "Enable"}
+            </button>
+        </div>
+    `).join("");
 
-    const latest = get_latest_record(records);
-    if (!latest) return;
+    container.querySelectorAll("[data-rename]").forEach(button => {
+        button.addEventListener("click", async () => {
+            const serial = button.dataset.rename;
+            const device = state.devices.find(item => item.serial === serial);
+            const name = prompt("Device name:", device?.name || device?.model || "");
 
-    const temperature = card.querySelector('[data-card-metric="temperature_c"]');
-    const humidity = card.querySelector('[data-card-metric="humidity_pct"]');
+            if (name === null) return;
 
-    if (temperature) {
-        temperature.textContent =
-            `${format_value(latest.temperature_c, 1)} °C`;
+            try {
+                await api_patch(`/api/device/${encodeURIComponent(serial)}`, { name });
+                await refresh_devices();
+            } catch (error) {
+                alert(`Could not rename device: ${error.message}`);
+            }
+        });
+    });
+
+    container.querySelectorAll("[data-toggle]").forEach(button => {
+        button.addEventListener("click", async () => {
+            const serial = button.dataset.toggle;
+            const device = state.devices.find(item => item.serial === serial);
+            if (!device) return;
+
+            try {
+                await api_patch(`/api/device/${encodeURIComponent(serial)}`, {
+                    enabled: !is_enabled(device)
+                });
+
+                if (state.compare_serials.has(serial) && is_enabled(device)) {
+                    state.compare_serials.delete(serial);
+                }
+
+                await refresh_devices();
+
+                if (state.selected_serial === serial) {
+                    state.selected_device = state.devices.find(
+                        item => item.serial === serial
+                    );
+                    update_query_buttons();
+                    render_device_details(
+                        state.selected_device,
+                        latest_record(state.records)
+                    );
+                }
+            } catch (error) {
+                alert(`Could not update device: ${error.message}`);
+            }
+        });
+    });
+}
+
+async function refresh_devices() {
+    const [devices, summaries] = await Promise.all([
+        api_get("/api/devices"),
+        api_get("/api/data")
+    ]);
+
+    state.devices = devices;
+    state.summaries = summaries;
+
+    for (const device of devices) {
+        if (is_enabled(device) && !state.compare_serials.size) {
+            state.compare_serials.add(device.serial);
+        }
     }
 
-    if (humidity) {
-        humidity.textContent =
-            `${format_value(latest.humidity_pct, 1)} %`;
-    }
+    render_devices();
 }
 
 // --------------------------------------------------
-// Selected device
+// Selected device detail and history
 // --------------------------------------------------
 
 async function select_device(serial) {
@@ -748,139 +838,80 @@ async function select_device(serial) {
 
     render_devices();
 
-    document.getElementById("device-select").value = serial;
     document.getElementById("selected-name").textContent =
         state.selected_device?.name || state.selected_device?.model || serial;
 
-    document.getElementById("selected-meta").textContent =
-        `${state.selected_device?.model || ""} · Serial ${serial}`;
-
+    document.getElementById("selected-meta").textContent = "Loading history...";
     document.getElementById("latest-metrics").innerHTML =
         '<div class="empty">Loading device history...</div>';
 
-    document.getElementById("metric-select").innerHTML =
-        '<option value="">Loading measurements...</option>';
-
     try {
-        state.loading_device = true;
+        const data = await api_get(`/api/device/${encodeURIComponent(serial)}`);
 
-        const data = await api_get(
-            `/api/device/${encodeURIComponent(serial)}`
-        );
-
-        const device = data.device;
-        const history = data.history;
-
-        state.selected_device = device;
-        state.records = flatten_history(history, device);
+        state.selected_device = data.device;
+        state.records = flatten_history(data.history, data.device);
         state.acp = Array.isArray(data.acp) ? data.acp : [];
 
         render_selected_device();
     } catch (error) {
         document.getElementById("latest-metrics").innerHTML =
             `<div class="empty">Could not load device: ${escape_html(error.message)}</div>`;
-    } finally {
-        state.loading_device = false;
+        document.getElementById("selected-meta").textContent = error.message;
     }
 }
 
 function render_selected_device() {
     const device = state.selected_device;
-    const records = state.records;
-    const latest = get_latest_record(records);
-
+    const latest = latest_record(state.records);
     if (!device) return;
 
     document.getElementById("selected-name").textContent =
         device.name || device.model;
 
     document.getElementById("selected-meta").textContent =
-        `${device.model} · Serial ${device.serial} · ${records.length.toLocaleString()} records`;
+        `${device.model} · Serial ${device.serial} · ${state.records.length.toLocaleString()} records`;
 
     render_latest_metrics(latest);
     render_device_details(device, latest);
     render_acp();
-
-    for (const item of state.devices) {
-        if (item.serial === device.serial) {
-            update_device_card(item.serial, records);
-        }
-    }
-
-    render_metric_options();
-    render_chart();
+    render_history_metric_options();
+    render_history_chart();
     update_query_buttons();
+
+    render_devices();
 }
 
 function render_latest_metrics(record) {
     const container = document.getElementById("latest-metrics");
+    container.innerHTML = "";
 
     if (!record) {
         container.innerHTML = '<div class="empty">No history records available.</div>';
         return;
     }
 
-    const device = state.selected_device;
-    const keys = Object.keys(record).filter(key => {
-        return key in METRICS &&
-            record[key] !== null &&
-            record[key] !== undefined &&
-            Number.isFinite(Number(record[key]));
-    });
-
-    container.innerHTML = keys.map(key => {
-        const info = get_metric_info(key);
-
-        return `
-            <div class="metric-card">
-                <div class="value">
-                    ${format_value(record[key], info.decimals)}
-                    <span style="font-size:13px;color:var(--muted)">
-                        ${escape_html(info.unit)}
-                    </span>
-                </div>
-                <div class="label">${escape_html(info.label)}</div>
-            </div>
-        `;
-    }).join("");
-
-    if (device.model === "WaveMini") {
-        const latest_acp = state.acp[state.acp.length - 1];
-        const decoded = latest_acp?.decoded || {};
-
-        if (decoded.illuminance_lux !== undefined) {
-            add_metric_card(
-                container,
-                "Illuminance",
-                format_value(decoded.illuminance_lux, 0),
-                "lux"
-            );
+    for (const [key, info] of Object.entries(METRICS)) {
+        const value = record[key];
+        if (value === undefined || value === null || !Number.isFinite(Number(value))) {
+            continue;
         }
-
-        if (decoded.battery_mv !== undefined) {
-            add_metric_card(
-                container,
-                "Battery",
-                format_value(decoded.battery_mv, 0),
-                "mV"
-            );
-        }
+        add_metric_card(container, info.label, format_value(value, info.decimals), info.unit);
     }
-}
 
-function add_metric_card(container, label, value, unit) {
-    const card = document.createElement("div");
-    card.className = "metric-card";
-    card.innerHTML = `
-        <div class="value">
-            ${escape_html(value)}
-            <span style="font-size:13px;color:var(--muted)">
-                ${escape_html(unit)}
-            </span>
-        </div>
-        <div class="label">${escape_html(label)}</div>
-    `;
-    container.appendChild(card);
+    const latest_acp = state.acp[state.acp.length - 1];
+    const decoded = latest_acp?.decoded || {};
+
+    if (decoded.illuminance_lux !== undefined) {
+        add_metric_card(container, "Illuminance", format_value(decoded.illuminance_lux, 0), "lux");
+    } else if (decoded.illuminance_raw !== undefined) {
+        add_metric_card(container, "Illuminance raw", decoded.illuminance_raw, "");
+    }
+
+    if (decoded.battery_voltage_v !== undefined) {
+        add_metric_card(container, "Battery", format_value(decoded.battery_voltage_v, 3), "V");
+    } else if (decoded.battery_mv !== undefined) {
+        add_metric_card(container, "Battery", format_value(decoded.battery_mv, 0), "mV");
+    }
 }
 
 function render_device_details(device, latest) {
@@ -904,187 +935,166 @@ function render_device_details(device, latest) {
 }
 
 // --------------------------------------------------
-// ACP
+// Generic ACP display
 // --------------------------------------------------
+
+function friendly_acp_label(key) {
+    const labels = {
+        illuminance_raw: "Illuminance raw",
+        illuminance_lux: "Illuminance",
+        battery_mv: "Battery",
+        battery_voltage_v: "Battery voltage",
+        time_elapsed: "Elapsed time",
+        cycle_start: "Cycle start",
+        cycle_start_utc: "Cycle start UTC",
+        time: "Device time",
+        time_utc: "Device time UTC",
+        valid: "Valid response"
+    };
+
+    return labels[key] || key.replaceAll("_", " ");
+}
+
+function acp_unit(key) {
+    if (key === "battery_mv") return "mV";
+    if (key === "battery_voltage_v") return "V";
+    if (key === "illuminance_lux") return "lux";
+    if (key === "time_elapsed") return "seconds";
+    return "";
+}
 
 function render_acp() {
     const panel = document.getElementById("acp-panel");
+    const latest = state.acp[state.acp.length - 1];
+    const decoded = latest?.decoded || {};
 
-    if (state.selected_device?.model !== "WaveMini") {
+    if (!latest) {
         panel.hidden = true;
         return;
     }
 
     panel.hidden = false;
 
-    const latest = state.acp[state.acp.length - 1];
-    const decoded = latest?.decoded || {};
-
     document.getElementById("acp-count").textContent =
-        `${state.acp.length} ACP records`;
+        `${state.acp.length.toLocaleString()} ACP records`;
 
-    const metrics = [];
+    const container = document.getElementById("acp-metrics");
+    container.innerHTML = "";
 
-    if (decoded.illuminance_raw !== undefined) {
-        metrics.push(["Illuminance raw", decoded.illuminance_raw, ""]);
+    // Avoid displaying duplicate battery representations.
+    const display_values = { ...decoded };
+    if (display_values.battery_voltage_v !== undefined) {
+        delete display_values.battery_mv;
     }
 
-    if (decoded.illuminance_lux !== undefined) {
-        metrics.push(["Illuminance", decoded.illuminance_lux, "lux"]);
-    }
+    for (const [key, value] of Object.entries(display_values)) {
+        if (value === null || value === undefined) continue;
+        if (Array.isArray(value) || typeof value === "object") continue;
 
-    if (decoded.battery_mv !== undefined) {
-        metrics.push(["Battery", decoded.battery_mv, "mV"]);
-    }
+        let display_value = value;
 
-    document.getElementById("acp-metrics").innerHTML =
-        metrics.map(([label, value, unit]) => `
-            <div class="metric-card">
-                <div class="value">${escape_html(value)} ${escape_html(unit)}</div>
-                <div class="label">${escape_html(label)}</div>
-            </div>
-        `).join("") || '<div class="empty">No decoded ACP values available.</div>';
+        if (typeof value === "number" && !Number.isInteger(value)) {
+            display_value = format_value(value, 3);
+        }
+
+        add_metric_card(
+            container,
+            friendly_acp_label(key),
+            display_value,
+            acp_unit(key)
+        );
+    }
 
     document.getElementById("acp-updated").textContent =
-        latest?.response_timestamp
-            ? `Last response: ${format_time(latest.response_timestamp)}`
-            : "No ACP response timestamp available.";
+        `Collector response: ${format_time(latest.response_timestamp)} · ` +
+        `Device time: ${decoded.time_utc || "not provided"}`;
 }
 
 // --------------------------------------------------
-// Chart
+// Individual history chart
 // --------------------------------------------------
 
-function render_metric_options() {
-    const select = document.getElementById("metric-select");
+function render_history_metric_options() {
+    const select = document.getElementById("history-metric");
     const previous = select.value;
-
-    const latest = get_latest_record(state.records);
+    const latest = latest_record(state.records);
 
     if (!latest) {
         select.innerHTML = '<option value="">No measurements</option>';
         return;
     }
 
-    const keys = Object.keys(latest).filter(key =>
-        key in METRICS &&
-        Number.isFinite(Number(latest[key]))
+    const keys = Object.keys(METRICS).filter(key =>
+        latest[key] !== undefined && Number.isFinite(Number(latest[key]))
     );
 
     select.innerHTML = keys.map(key => {
-        const info = get_metric_info(key);
-
-        return `
-            <option value="${escape_html(key)}">
-                ${escape_html(info.label)}${info.unit ? ` (${escape_html(info.unit)})` : ""}
-            </option>
-        `;
+        const info = metric_info(key);
+        return `<option value="${key}">${escape_html(info.label)}${info.unit ? ` (${escape_html(info.unit)})` : ""}</option>`;
     }).join("");
 
-    if (keys.includes(previous)) {
-        select.value = previous;
-    }
+    if (keys.includes(previous)) select.value = previous;
 }
 
-function render_chart() {
-    const metric = document.getElementById("metric-select").value;
-    const range = document.getElementById("range-select").value;
-    const canvas = document.getElementById("history-chart");
-    const info_element = document.getElementById("chart-info");
+function render_history_chart() {
+    destroy_chart("history_chart");
 
-    if (state.chart) {
-        state.chart.destroy();
-        state.chart = null;
-    }
+    const metric = document.getElementById("history-metric").value;
+    const range = document.getElementById("history-range").value;
+    const info_element = document.getElementById("history-info");
 
     if (!metric || !state.records.length) {
-        info_element.textContent = "No chart data available.";
+        info_element.textContent = "No individual history data available.";
         return;
     }
 
-    const now = Date.now();
     const cutoff = range === "all"
         ? 0
-        : now - Number(range) * 60 * 60 * 1000;
+        : Date.now() - Number(range) * 3600000;
 
-    const points = state.records
-        .filter(record =>
-            record._timestamp_ms >= cutoff &&
-            Number.isFinite(Number(record[metric]))
-        )
-        .map(record => ({
-            x: record._timestamp_ms,
-            y: Number(record[metric])
-        }));
+    const points = state.records.flatMap(record => {
+        const value = Number(record[metric]);
+        if (record._timestamp_ms < cutoff || !Number.isFinite(value)) return [];
+        return [{ x: record._timestamp_ms, y: value }];
+    });
 
-    const info = get_metric_info(metric);
+    const info = metric_info(metric);
 
-    state.chart = new Chart(canvas, {
-        type: "line",
-        data: {
-            datasets: [{
-                label: `${info.label}${info.unit ? ` (${info.unit})` : ""}`,
-                data: points,
-                parsing: false,
-                borderColor: "#62b5e5",
-                backgroundColor: "rgba(98,181,229,0.12)",
-                borderWidth: 1.5,
-                pointRadius: 0,
-                pointHitRadius: 7,
-                tension: 0,
-                spanGaps: false
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            animation: false,
-            normalized: false,
-            interaction: {
-                mode: "nearest",
-                intersect: false
+    state.history_chart = new Chart(
+        document.getElementById("history-chart"),
+        {
+            type: "line",
+            data: {
+                datasets: [{
+                    label: `${info.label}${info.unit ? ` (${info.unit})` : ""}`,
+                    data: points,
+                    borderColor: CHART_COLORS[0],
+                    backgroundColor: "rgba(98,181,229,0.12)",
+                    borderWidth: 1.5,
+                    pointRadius: 0,
+                    pointHitRadius: 7,
+                    tension: 0,
+                    spanGaps: false
+                }]
             },
-            plugins: {
-                legend: {
-                    labels: { color: "#cbd5e1" }
-                },
-                tooltip: {
-                    callbacks: {
-                        title(items) {
-                            return items.length
-                                ? format_time(items[0].parsed.x)
-                                : "";
-                        },
-                        label(context) {
-                            return `${info.label}: ${format_value(context.parsed.y, info.decimals)} ${info.unit}`;
+            options: {
+                ...create_chart_options(),
+                plugins: {
+                    ...create_chart_options().plugins,
+                    tooltip: {
+                        callbacks: {
+                            title(items) {
+                                return items.length ? format_time(items[0].parsed.x) : "";
+                            },
+                            label(context) {
+                                return `${info.label}: ${format_value(context.parsed.y, info.decimals)} ${info.unit}`;
+                            }
                         }
                     }
                 }
-            },
-            scales: {
-                x: {
-                    type: "linear",
-                    ticks: {
-                        color: "#929eae",
-                        maxTicksLimit: 8,
-                        callback(value) {
-                            return new Date(value).toLocaleString([], {
-                                month: "short",
-                                day: "numeric",
-                                hour: "2-digit",
-                                minute: "2-digit"
-                            });
-                        }
-                    },
-                    grid: { color: "rgba(150,160,180,0.10)" }
-                },
-                y: {
-                    ticks: { color: "#929eae" },
-                    grid: { color: "rgba(150,160,180,0.10)" }
-                }
             }
         }
-    });
+    );
 
     info_element.textContent =
         `${points.length.toLocaleString()} actual samples · ` +
@@ -1093,31 +1103,134 @@ function render_chart() {
 }
 
 // --------------------------------------------------
-// Query controls
+// Multi-device comparison
+// --------------------------------------------------
+
+function render_compare_devices() {
+    const container = document.getElementById("compare-devices");
+    container.innerHTML = "";
+
+    for (const device of state.devices.filter(is_enabled)) {
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+
+        checkbox.type = "checkbox";
+        checkbox.checked = state.compare_serials.has(device.serial);
+        checkbox.value = device.serial;
+
+        checkbox.addEventListener("change", () => {
+            if (checkbox.checked) {
+                state.compare_serials.add(device.serial);
+            } else {
+                state.compare_serials.delete(device.serial);
+            }
+        });
+
+        label.appendChild(checkbox);
+        label.appendChild(document.createTextNode(device.name || device.model));
+        container.appendChild(label);
+    }
+}
+
+async function render_comparison_chart() {
+    destroy_chart("compare_chart");
+
+    const serials = [...state.compare_serials];
+    const metric = document.getElementById("compare-metric").value;
+    const range = document.getElementById("compare-range").value;
+    const info_element = document.getElementById("compare-info");
+
+    if (!serials.length) {
+        info_element.textContent = "Select at least one enabled device.";
+        return;
+    }
+
+    info_element.textContent = "Loading comparison data...";
+
+    try {
+        const params = new URLSearchParams({
+            serials: serials.join(","),
+            metric,
+            hours: range
+        });
+
+        const data = await api_get(`/api/compare?${params}`);
+        const datasets = data.series.map((series, index) => {
+            const color = CHART_COLORS[index % CHART_COLORS.length];
+
+            return {
+                label: `${series.name} · ${series.serial} · ${series.source_key || "no data"}`,
+                data: series.points,
+                borderColor: color,
+                backgroundColor: color,
+                borderWidth: 1.5,
+                pointRadius: 0,
+                pointHitRadius: 7,
+                tension: 0,
+                spanGaps: false
+            };
+        });
+
+        state.compare_chart = new Chart(
+            document.getElementById("compare-chart"),
+            {
+                type: "line",
+                data: { datasets },
+                options: {
+                    ...create_chart_options(),
+                    plugins: {
+                        ...create_chart_options().plugins,
+                        tooltip: {
+                            callbacks: {
+                                title(items) {
+                                    return items.length ? format_time(items[0].parsed.x) : "";
+                                },
+                                label(context) {
+                                    return `${context.dataset.label}: ${format_value(context.parsed.y, data.metric_info.decimals)} ${data.metric_info.unit}`;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        );
+
+        const total_points = data.series.reduce(
+            (sum, series) => sum + series.points.length,
+            0
+        );
+
+        info_element.textContent =
+            `${total_points.toLocaleString()} actual samples across ${data.series.length} devices. ` +
+            `No interpolation or resampling. VOC uses each device's stored field; units may differ.`;
+    } catch (error) {
+        info_element.textContent = `Comparison failed: ${error.message}`;
+    }
+}
+
+// --------------------------------------------------
+// Collection controls
 // --------------------------------------------------
 
 function update_query_buttons() {
-    const device = state.selected_device;
-    const enabled = device && is_enabled(device);
+    const enabled = state.selected_device && is_enabled(state.selected_device);
 
     document.getElementById("query-device").disabled = !enabled;
     document.getElementById("full-device").disabled = !enabled;
 
     document.getElementById("query-note").textContent =
-        !device
+        !state.selected_device
             ? "Select a device first."
             : enabled
                 ? "Queries run through the server queue."
-                : "This device is disabled in devices.json. Enable it there before querying.";
+                : "This device is disabled.";
 }
 
 async function submit_job(url, description) {
     try {
         const result = await api_post(url);
-
         document.getElementById("query-note").textContent =
             `${description} queued as job #${result.id}.`;
-
         await refresh_jobs();
     } catch (error) {
         document.getElementById("query-note").textContent =
@@ -1143,27 +1256,11 @@ async function refresh_status() {
         document.getElementById("server-time").textContent =
             new Date(status.timestamp).toLocaleTimeString();
 
-        const active = status.active_job;
-
         document.getElementById("collector-status").innerHTML = `
-            <div class="job-line">
-                <strong>State</strong><br>
-                ${active ? "Running" : "Idle"}
-            </div>
-            <div class="job-line">
-                <strong>Queue</strong><br>
-                ${status.queue_length} waiting
-            </div>
-            <div class="job-line">
-                <strong>Registered devices</strong><br>
-                ${status.devices}
-            </div>
-            <div class="job-line">
-                <strong>Next scheduled run</strong><br>
-                ${status.next_history_run
-                    ? escape_html(format_time(status.next_history_run))
-                    : "Not scheduled"}
-            </div>
+            <div class="job-line"><strong>State</strong><br>${status.active_job ? "Running" : "Idle"}</div>
+            <div class="job-line"><strong>Queue</strong><br>${status.queue_length} waiting</div>
+            <div class="job-line"><strong>Devices</strong><br>${status.enabled_devices} enabled / ${status.devices} registered</div>
+            <div class="job-line"><strong>Next scheduled run</strong><br>${status.next_history_run ? escape_html(format_time(status.next_history_run)) : "Not scheduled"}</div>
         `;
     } catch (error) {
         document.getElementById("server-dot").className = "dot error";
@@ -1201,8 +1298,7 @@ async function refresh_jobs() {
                         <span style="color:${color}">${escape_html(job.status)}</span>
                     </div>
                     <div class="muted" style="font-size:11px">
-                        ${escape_html(job.serial || "All devices")} ·
-                        ${escape_html(format_time(job.created_at))}
+                        ${escape_html(job.serial || "All devices")} · ${escape_html(format_time(job.created_at))}
                     </div>
                 </div>
             `;
@@ -1218,21 +1314,18 @@ async function refresh_jobs() {
 
         const output = document.getElementById("job-output");
         output.scrollTop = output.scrollHeight;
-
     } catch (error) {
         document.getElementById("job-list").textContent = error.message;
     }
 }
 
 // --------------------------------------------------
-// Initialization
+// Initialization and events
 // --------------------------------------------------
 
 async function initialize() {
     try {
-        state.devices = await api_get("/api/devices");
-
-        render_devices();
+        await refresh_devices();
 
         const first_enabled = state.devices.find(is_enabled);
         const first_device = first_enabled || state.devices[0];
@@ -1241,9 +1334,10 @@ async function initialize() {
             await select_device(first_device.serial);
         }
 
+        await render_comparison_chart();
     } catch (error) {
         document.getElementById("device-grid").innerHTML =
-            `<div class="empty">Could not load devices: ${escape_html(error.message)}</div>`;
+            `<div class="empty">Could not load dashboard: ${escape_html(error.message)}</div>`;
     }
 
     await refresh_status();
@@ -1254,25 +1348,27 @@ document.getElementById("device-select").addEventListener("change", event => {
     select_device(event.target.value);
 });
 
-document.getElementById("metric-select").addEventListener("change", render_chart);
-document.getElementById("range-select").addEventListener("change", render_chart);
+document.getElementById("history-metric").addEventListener("change", render_history_chart);
+document.getElementById("history-range").addEventListener("change", render_history_chart);
+document.getElementById("history-reset").addEventListener("click", () => {
+    state.history_chart?.resetZoom();
+});
+
+document.getElementById("compare-refresh").addEventListener("click", render_comparison_chart);
+document.getElementById("compare-metric").addEventListener("change", render_comparison_chart);
+document.getElementById("compare-range").addEventListener("change", render_comparison_chart);
+document.getElementById("compare-reset").addEventListener("click", () => {
+    state.compare_chart?.resetZoom();
+});
 
 document.getElementById("query-device").addEventListener("click", () => {
     if (!state.selected_serial) return;
-
-    submit_job(
-        `/api/query/${encodeURIComponent(state.selected_serial)}`,
-        "Device query"
-    );
+    submit_job(`/api/query/${encodeURIComponent(state.selected_serial)}`, "Device query");
 });
 
 document.getElementById("full-device").addEventListener("click", () => {
     if (!state.selected_serial) return;
-
-    submit_job(
-        `/api/query/full/${encodeURIComponent(state.selected_serial)}`,
-        "Full history query"
-    );
+    submit_job(`/api/query/full/${encodeURIComponent(state.selected_serial)}`, "Full history query");
 });
 
 document.getElementById("query-all").addEventListener("click", () => {
@@ -1287,6 +1383,13 @@ initialize();
 
 setInterval(refresh_status, 5000);
 setInterval(refresh_jobs, 5000);
+setInterval(async () => {
+    try {
+        await refresh_devices();
+    } catch (error) {
+        console.warn("Could not refresh device overview:", error.message);
+    }
+}, 30000);
 </script>
 
 </body>
