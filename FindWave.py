@@ -54,8 +54,17 @@ def save_device(device_info):
     )
 
     if existing:
-        existing.update(device_info)
+        # Update hardware metadata without overwriting user settings.
+        existing["model"] = device_info["model"]
+        existing["model_id"] = device_info["model_id"]
+        existing["mac"] = device_info["mac"]
+
+        # Only assign a default name if one doesn't exist.
+        if not existing.get("name"):
+            existing["name"] = device_info["name"]
+
         print(f"Updated existing device: {device_info['serial']}")
+
     else:
         devices.append(device_info)
         print(f"Added new device: {device_info['serial']}")
@@ -64,7 +73,6 @@ def save_device(device_info):
         json.dump(registry, f, indent=4)
 
     print(f"Registry saved: {DEVICES_FILE}")
-
 
 # --------------------------------------------------
 # Advertisement decoding

@@ -13,18 +13,53 @@ from WavePlus import WavePlus
 # Configuration
 # --------------------------------------------------
 
-DEVICES_FILE = Path(__file__).resolve().parent / "devices.json"
+PROJECT_DIR = Path(__file__).resolve().parent
+DEVICES_FILE = PROJECT_DIR / "devices.json"
+CONFIG_FILE = PROJECT_DIR / "server_config.json"
 
 MODEL_CLASSES = {
     "WaveMini": WaveMini,
     "WavePlus": WavePlus,
 }
 
-DEFAULT_HISTORY_HOURS = 24
+DEFAULT_HISTORY_HOURS = 3
 
-# Bluetooth
+# Defaults; overridden by server_config.json
 RSSI_SCAN_TIMEOUT = 5
 DEVICE_CONNECT_DELAY = 5
+
+
+def load_config():
+    defaults = {
+        "history_hours": DEFAULT_HISTORY_HOURS,
+        "device_connect_delay_seconds": DEVICE_CONNECT_DELAY,
+        "rssi_scan_timeout_seconds": RSSI_SCAN_TIMEOUT,
+    }
+
+    if not CONFIG_FILE.exists():
+        print("Config not found; using defaults.")
+        return defaults
+
+    try:
+        with CONFIG_FILE.open("r") as f:
+            config = json.load(f)
+
+        for key, default in defaults.items():
+            value = config.get(key, default)
+
+            try:
+                value = float(value)
+                if value < 0:
+                    raise ValueError
+                defaults[key] = value
+            except (TypeError, ValueError):
+                print(f"Invalid config value for {key}; using {default}.")
+
+    except (OSError, json.JSONDecodeError) as e:
+        print(f"Could not read server_config.json: {e}")
+        print("Using defaults.")
+
+    return defaults
 
 # --------------------------------------------------
 # Device registry
@@ -122,12 +157,12 @@ async def query_device(device_info, args):
 
         print("\n========== HISTORY ==========")
 
-        if args.hours is not None:
-            print(f"Collecting last {args.hours} hours...")
-            await sensor.collect_history(hours=args.hours)
-        else:
+        if args.full:
             print("Collecting 'full' history...")
             await sensor.collect_history(full=True)
+        else:
+            print(f"Collecting last {args.hours} hours...")
+            await sensor.collect_history(hours=args.hours)
 
         # ------------------------------------------
         # ACP (Wave Mini only)
@@ -181,6 +216,8 @@ async def get_device_rssi(target_address):
 
 async def main():
 
+    global RSSI_SCAN_TIMEOUT, DEVICE_CONNECT_DELAY
+
     parser = argparse.ArgumentParser(
         description="Query registered Airthings Wave devices."
     )
@@ -190,8 +227,8 @@ async def main():
     history.add_argument(
         "--hours",
         type=int,
-        default=DEFAULT_HISTORY_HOURS,
-        help=f"History window in hours (default: {DEFAULT_HISTORY_HOURS})."
+        default=None,
+        help="History window in hours (overrides server_config.json)."
     )
 
     history.add_argument(
@@ -215,22 +252,40 @@ async def main():
 
     args = parser.parse_args()
 
+    config = load_config()
+
+    # Apply fleet-wide settings.
+    RSSI_SCAN_TIMEOUT = config["rssi_scan_timeout_seconds"]
+    DEVICE_CONNECT_DELAY = config["device_connect_delay_seconds"]
+
+    # Explicit CLI hours override configured history hours.
+    if not args.full:
+        args.hours = (
+            args.hours
+            if args.hours is not None
+            else int(config["history_hours"])
+        )
+
     if args.hours is not None and args.hours <= 0:
         parser.error("--hours must be greater than zero")
 
+    print("=" * 55)
+    print("AIRTHINGS QUERY")
+    print("=" * 55)
+    print(f"History hours:       {'Full' if args.full else args.hours}")
+    print(f"Device connect delay: {DEVICE_CONNECT_DELAY}s")
+    print(f"RSSI scan timeout:    {RSSI_SCAN_TIMEOUT}s")
+
     devices = load_devices()
 
-    # Apply command-line selection.
     selected = select_devices(
         devices,
         serial=args.serial,
         model=args.model
     )
 
-    # Exclude disabled devices (missing enabled defaults to True).
     selected = [
-        device
-        for device in selected
+        device for device in selected
         if device.get("enabled", True) is not False
     ]
 
@@ -238,9 +293,6 @@ async def main():
         print("No enabled matching devices found in devices.json.")
         return
 
-    print("=" * 55)
-    print("AIRTHINGS QUERY")
-    print("=" * 55)
     print(f"Registered devices: {len(devices)}")
     print(f"Enabled devices selected: {len(selected)}")
 
@@ -267,4 +319,5 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
 

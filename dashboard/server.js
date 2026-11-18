@@ -5,10 +5,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
-
-// --------------------------------------------------
-// Paths and configuration
-// --------------------------------------------------
+const state = { devices: [], config: {}, status: {}, jobs: {}, charts: {}, selected_serial: null };
 
 const PROJECT_DIR = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -19,771 +16,929 @@ const QUERY_SCRIPT = path.join(PROJECT_DIR, "QueryWave.py");
 const PYTHON = path.join(PROJECT_DIR, ".venv", "bin", "python");
 
 const DEFAULT_CONFIG = {
-    port: 3000,
-    history_interval_minutes: 60,
-    history_hours: 3,
-    device_connect_delay_seconds: 5
+  port: 3000,
+  history_interval_minutes: 180,
+  device_connect_delay_seconds: 5
 };
 
+let config = load_config();
+let job_queue = [];
+let active_job = null;
+let next_job_id = 1;
+let scheduler_timer = null;
+let next_history_run = null;
+let last_job = null;
+let shutting_down = false;
+
 function load_config() {
-    try {
-        const saved_config = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
-        return { ...DEFAULT_CONFIG, ...saved_config };
-    } catch {
-        fs.writeFileSync(CONFIG_FILE, JSON.stringify(DEFAULT_CONFIG, null, 2));
-        return { ...DEFAULT_CONFIG };
-    }
+  try {
+    const saved = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
+    return { ...DEFAULT_CONFIG, ...saved };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
 }
 
-let config = load_config();
+function save_config() {
+  fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
+  const temp = `${CONFIG_FILE}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(config, null, 2));
+  fs.renameSync(temp, CONFIG_FILE);
+}
 
-// --------------------------------------------------
-// Registry
-// --------------------------------------------------
-
-function load_devices() {
-    try {
-        const data = JSON.parse(fs.readFileSync(DEVICES_FILE, "utf8"));
-        return Array.isArray(data.devices) ? data.devices : [];
-    } catch (err) {
-        console.error("Failed to load devices.json:", err.message);
-        return [];
-    }
+function read_devices() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DEVICES_FILE, "utf8"));
+    return (parsed.devices || []).map(device => ({
+      ...device,
+      enabled: device.enabled !== false
+    }));
+  } catch {
+    return [];
+  }
 }
 
 function save_devices(devices) {
-    const temporary_file = `${DEVICES_FILE}.tmp`;
-    fs.writeFileSync(
-        temporary_file,
-        JSON.stringify({ devices }, null, 2) + "\n"
-    );
-    fs.renameSync(temporary_file, DEVICES_FILE);
+  const temp = `${DEVICES_FILE}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify({ devices }, null, 2));
+  fs.renameSync(temp, DEVICES_FILE);
 }
 
-function is_device_enabled(device) {
-    return device.enabled !== false;
+function send_json(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store"
+  });
+  res.end(body);
 }
 
-function history_filename(device) {
-    return `${device.model_id}_${device.serial}.json`;
+function read_body(req) {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    req.on("data", chunk => {
+      body += chunk;
+      if (body.length > 1_000_000) {
+        reject(new Error("Request body too large"));
+        req.destroy();
+      }
+    });
+    req.on("end", () => {
+      if (!body) return resolve({});
+      try {
+        resolve(JSON.parse(body));
+      } catch {
+        reject(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
 }
 
-function acp_filename(device) {
-    return `${device.model_id}_${device.serial}_acp.json`;
+function safe_read_json(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
-// --------------------------------------------------
-// Data readers
-// --------------------------------------------------
-
-function read_json_file(file_path) {
-    try {
-        return JSON.parse(fs.readFileSync(file_path, "utf8"));
-    } catch {
-        return null;
-    }
-}
-
-function read_json_lines(file_path) {
-    try {
-        return fs.readFileSync(file_path, "utf8")
-            .split(/\r?\n/)
-            .filter(line => line.trim())
-            .flatMap(line => {
-                try {
-                    return [JSON.parse(line)];
-                } catch (err) {
-                    console.warn("Skipping malformed JSONL record:", err.message);
-                    return [];
-                }
-            });
-    } catch {
-        return [];
-    }
-}
-
-function get_history_records(history) {
-    if (!history || !Array.isArray(history.blocks)) return [];
-
-    return history.blocks.flatMap(block =>
-        Array.isArray(block.records) ? block.records : []
-    );
-}
-
-function get_record_timestamp(record) {
-    const timestamp = record.timestamp ?? record.block_timestamp;
-    const number = Number(timestamp);
-
-    return Number.isFinite(number) && number > 0 ? number : null;
-}
-
-function get_latest_record(records) {
-    let latest_record = null;
-    let latest_timestamp = -Infinity;
-
-    for (const record of records) {
-        const timestamp = get_record_timestamp(record);
-
-        if (timestamp !== null && timestamp > latest_timestamp) {
-            latest_timestamp = timestamp;
-            latest_record = record;
+function read_jsonl(file) {
+  try {
+    return fs.readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map(line => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
         }
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function history_file_for(device) {
+  return path.join(
+    HISTORY_DIR,
+    `${device.model_id}_${device.serial}.json`
+  );
+}
+
+function acp_file_for(device) {
+  return path.join(
+    HISTORY_DIR,
+    `${device.model_id}_${device.serial}_acp.json`
+  );
+}
+
+function flatten_history(document) {
+  if (!document) return [];
+  if (Array.isArray(document)) return document;
+  if (Array.isArray(document.records)) return document.records;
+  if (!Array.isArray(document.blocks)) return [];
+
+  const records = [];
+
+  for (const block of document.blocks) {
+    const block_records = Array.isArray(block.records)
+      ? block.records
+      : [];
+
+    for (const record of block_records) {
+      records.push({
+        ...record,
+        block_timestamp:
+          record.block_timestamp ??
+          block.timestamp ??
+          block.block_timestamp,
+        block_time_utc:
+          record.block_time_utc ??
+          block.timestamp_utc ??
+          block.block_time_utc
+      });
     }
+  }
 
-    return latest_record;
+  return records;
 }
 
-function get_latest_acp(device) {
-    const records = read_json_lines(
-        path.join(HISTORY_DIR, acp_filename(device))
-    );
+function record_timestamp(record) {
+  const value =
+    record.timestamp ??
+    record.block_timestamp ??
+    record.time;
 
-    return records.length ? records[records.length - 1] : null;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed / 1000;
+  }
+
+  const utc =
+    record.timestamp_utc ??
+    record.block_time_utc ??
+    record.time_utc;
+
+  if (utc) {
+    const parsed = Date.parse(utc);
+    if (Number.isFinite(parsed)) return parsed / 1000;
+  }
+
+  return null;
 }
 
-// --------------------------------------------------
-// Device data
-// --------------------------------------------------
+function load_device_history(device) {
+  const document = safe_read_json(history_file_for(device));
+
+  return flatten_history(document)
+    .map(record => ({
+      ...record,
+      _timestamp: record_timestamp(record)
+    }))
+    .filter(record => record._timestamp !== null)
+    .sort((a, b) => a._timestamp - b._timestamp);
+}
+
+function load_device_acp(device) {
+  const file = acp_file_for(device);
+
+  if (!fs.existsSync(file)) return [];
+
+  const content = fs.readFileSync(file, "utf8").trim();
+  if (!content) return [];
+
+  try {
+    const parsed = JSON.parse(content);
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    return read_jsonl(file);
+  }
+}
+
+function latest_record(records) {
+  return records.length ? records[records.length - 1] : null;
+}
 
 function get_device_data(device) {
-    const history = read_json_file(
-        path.join(HISTORY_DIR, history_filename(device))
-    );
+  const records = load_device_history(device);
+  const latest = latest_record(records);
+  const acp = load_device_acp(device);
+  const latest_acp = acp.length ? acp[acp.length - 1] : null;
 
-    return {
-        device,
-        history,
-        records: get_history_records(history),
-        acp: read_json_lines(
-            path.join(HISTORY_DIR, acp_filename(device))
-        )
-    };
+  return {
+    ...device,
+    record_count: records.length,
+    latest,
+    latest_acp,
+    last_reading_timestamp: latest?._timestamp ?? null
+  };
 }
 
-function get_device_summary(device) {
-    const history = read_json_file(
-        path.join(HISTORY_DIR, history_filename(device))
-    );
-
-    const records = get_history_records(history);
-
-    return {
-        device,
-        enabled: is_device_enabled(device),
-        history: {
-            record_count: records.length,
-            block_count: history?.blocks?.length ?? 0,
-            last_fetched_at_utc:
-                history?.retrieval?.last_fetched_at_utc ?? null
-        },
-        latest_record: get_latest_record(records),
-        latest_acp: get_latest_acp(device)
-    };
-}
-
-// --------------------------------------------------
-// Comparison data
-// --------------------------------------------------
-
-const COMPARISON_METRICS = {
-    temperature_c: {
-        label: "Temperature",
-        unit: "°C",
-        decimals: 2,
-        keys: ["temperature_c"]
-    },
-    humidity_pct: {
-        label: "Humidity",
-        unit: "%",
-        decimals: 1,
-        keys: ["humidity_pct"]
-    },
-    pressure_hpa: {
-        label: "Pressure",
-        unit: "hPa",
-        decimals: 2,
-        keys: ["pressure_hpa"]
-    },
-    voc: {
-        label: "VOC",
-        unit: "device-native units",
-        decimals: 0,
-        keys: ["voc", "voc_ppb"]
-    },
-    co2_ppm: {
-        label: "CO₂",
-        unit: "ppm",
-        decimals: 0,
-        keys: ["co2_ppm"]
-    },
-    radon_st: {
-        label: "Radon short-term",
-        unit: "Bq/m³",
-        decimals: 0,
-        keys: ["radon_st"]
-    },
-    radon_lt: {
-        label: "Radon long-term",
-        unit: "Bq/m³",
-        decimals: 0,
-        keys: ["radon_lt"]
-    }
-};
-
-function get_comparison_data(serials, metric, hours) {
-    const metric_info = COMPARISON_METRICS[metric];
-
-    if (!metric_info) {
-        throw new Error("Unsupported comparison measurement");
-    }
-
-    const devices = load_devices();
-    const selected_devices = serials
-        .map(serial => devices.find(device => device.serial === serial))
-        .filter(Boolean);
-
-    const cutoff = hours === null
-        ? 0
-        : Date.now() / 1000 - hours * 3600;
-
-    return {
-        metric,
-        metric_info,
-        series: selected_devices.map(device => {
-            const history = read_json_file(
-                path.join(HISTORY_DIR, history_filename(device))
-            );
-
-            const records = get_history_records(history);
-            const source_key = metric_info.keys.find(key =>
-                records.some(record =>
-                    record[key] !== null &&
-                    record[key] !== undefined &&
-                    Number.isFinite(Number(record[key]))
-                )
-            );
-
-            const points = source_key
-                ? records.flatMap(record => {
-                    const timestamp = get_record_timestamp(record);
-                    const value = Number(record[source_key]);
-
-                    if (
-                        timestamp === null ||
-                        timestamp < cutoff ||
-                        !Number.isFinite(value)
-                    ) {
-                        return [];
-                    }
-
-                    return [{ x: timestamp * 1000, y: value }];
-                }).sort((a, b) => a.x - b.x)
-                : [];
-
-            return {
-                serial: device.serial,
-                name: device.name || device.model,
-                model: device.model,
-                source_key: source_key || null,
-                points
-            };
-        })
-    };
-}
-
-// --------------------------------------------------
-// Job queue
-// --------------------------------------------------
-
-const job_queue = [];
-let active_job = null;
-let job_counter = 0;
-const job_history = [];
-const MAX_JOB_HISTORY = 30;
-
-function create_job(type, options = {}) {
-    const job = {
-        id: ++job_counter,
-        type,
-        serial: options.serial || null,
-        full: Boolean(options.full),
-        hours: options.hours ?? config.history_hours,
-        status: "queued",
-        created_at: new Date().toISOString(),
-        started_at: null,
-        finished_at: null,
-        exit_code: null,
-        error: null,
-        output: []
-    };
-
-    job_queue.push(job);
-    job_history.unshift(job);
-
-    if (job_history.length > MAX_JOB_HISTORY) {
-        job_history.length = MAX_JOB_HISTORY;
-    }
-
-    process_queue();
-    return job;
-}
-
-function append_output(job, output_text) {
-    const lines = String(output_text).split(/\r?\n/).filter(Boolean);
-    job.output.push(...lines);
-
-    if (job.output.length > 200) {
-        job.output.splice(0, job.output.length - 200);
-    }
-
-    console.log(`[Job ${job.id}] ${String(output_text).trimEnd()}`);
+function get_lookback_hours() {
+  return Math.max(
+    1,
+    Math.ceil(Number(config.history_interval_minutes) / 60) + 1
+  );
 }
 
 function build_query_args(job) {
-    const args = [];
+  const args = [QUERY_SCRIPT];
 
-    if (job.serial) args.push("--serial", job.serial);
+  if (job.serial) {
+    args.push("--serial", String(job.serial));
+  }
 
-    if (job.full) {
-        args.push("--full");
-    } else {
-        args.push("--hours", String(job.hours));
-    }
+  if (job.full) {
+    args.push("--full");
+  } else {
+    args.push("--hours", String(job.hours ?? get_lookback_hours()));
+  }
 
-    return args;
+  return args;
+}
+
+function enqueue_job(type, options = {}) {
+  const job = {
+    id: next_job_id++,
+    type,
+    serial: options.serial || null,
+    full: Boolean(options.full),
+    hours: options.hours ?? get_lookback_hours(),
+    status: "queued",
+    created_at: new Date().toISOString(),
+    started_at: null,
+    finished_at: null,
+    output: "",
+    error: null
+  };
+
+  job_queue.push(job);
+  process_queue();
+
+  return job;
+}
+
+function append_job_output(job, chunk) {
+  job.output += chunk.toString();
+
+  if (job.output.length > 30000) {
+    job.output = job.output.slice(-30000);
+  }
 }
 
 function process_queue() {
-    if (active_job || job_queue.length === 0) return;
+  if (
+    active_job ||
+    shutting_down ||
+    job_queue.length === 0
+  ) {
+    return;
+  }
 
-    active_job = job_queue.shift();
-    run_job(active_job);
+  const job = job_queue.shift();
+  active_job = job;
+
+  job.status = "running";
+  job.started_at = new Date().toISOString();
+
+  const args = build_query_args(job);
+
+  const child = spawn(PYTHON, args, {
+    cwd: PROJECT_DIR
+  });
+
+  child.stdout.on("data", chunk => {
+    append_job_output(job, chunk);
+  });
+
+  child.stderr.on("data", chunk => {
+    append_job_output(job, chunk);
+  });
+
+  child.on("error", error => {
+    job.error = error.message;
+    finish_job(job, 1);
+  });
+
+  child.on("close", code => {
+    finish_job(job, code);
+  });
 }
 
-function run_job(job) {
-    job.status = "running";
-    job.started_at = new Date().toISOString();
+function finish_job(job, code) {
+  if (job.status !== "running") return;
 
-    const args = [QUERY_SCRIPT, ...build_query_args(job)];
+  job.finished_at = new Date().toISOString();
+  job.status = code === 0 ? "completed" : "failed";
 
-    append_output(job, `Starting: ${PYTHON} ${args.join(" ")}`);
+  if (code !== 0 && !job.error) {
+    job.error = `QueryWave.py exited with code ${code}`;
+  }
 
-    const child = spawn(PYTHON, args, {
-        cwd: PROJECT_DIR,
-        env: process.env
-    });
+  last_job = { ...job };
+  active_job = null;
 
-    job.pid = child.pid;
+  const delay =
+    Math.max(
+      0,
+      Number(config.device_connect_delay_seconds) || 0
+    ) * 1000;
 
-    child.stdout.on("data", data => append_output(job, data.toString()));
-    child.stderr.on("data", data => append_output(job, data.toString()));
-
-    child.on("error", err => {
-        if (job.status !== "running") return;
-
-        job.status = "failed";
-        job.error = err.message;
-        job.finished_at = new Date().toISOString();
-        append_output(job, `Process error: ${err.message}`);
-        finish_job(job);
-    });
-
-    child.on("close", code => {
-        if (job.status !== "running") return;
-
-        job.exit_code = code;
-        job.status = code === 0 ? "completed" : "failed";
-        job.finished_at = new Date().toISOString();
-
-        if (code !== 0) {
-            job.error = `QueryWave exited with code ${code}`;
-        }
-
-        append_output(job, `Finished with exit code ${code}`);
-        finish_job(job);
-    });
+  setTimeout(process_queue, delay);
 }
-
-function finish_job() {
-    active_job = null;
-
-    setTimeout(
-        process_queue,
-        Math.max(0, config.device_connect_delay_seconds) * 1000
-    );
-}
-
-// --------------------------------------------------
-// Scheduling
-// --------------------------------------------------
-
-let history_timer = null;
-let next_history_run = null;
 
 function schedule_history() {
-    if (history_timer) clearInterval(history_timer);
+  if (scheduler_timer) {
+    clearInterval(scheduler_timer);
+  }
 
-    const interval_ms =
-        Math.max(1, Number(config.history_interval_minutes) || 60) * 60000;
+  const interval_ms =
+    Math.max(
+      5,
+      Number(config.history_interval_minutes) || 180
+    ) * 60 * 1000;
+
+  next_history_run = Date.now() + interval_ms;
+
+  scheduler_timer = setInterval(() => {
+    if (!shutting_down) {
+      enqueue_job("scheduled-history");
+    }
 
     next_history_run = Date.now() + interval_ms;
-
-    history_timer = setInterval(() => {
-        console.log("Scheduled history collection starting...");
-        create_job("scheduled-history");
-        next_history_run = Date.now() + interval_ms;
-    }, interval_ms);
+  }, interval_ms);
 }
 
 function start_scheduler() {
-    schedule_history();
-    create_job("startup");
+  schedule_history();
+
+  // Collect once at startup so the dashboard begins
+  // populating immediately.
+  enqueue_job("startup-history");
 }
-
-// --------------------------------------------------
-// HTTP helpers
-// --------------------------------------------------
-
-function send_json(res, status, data) {
-    res.writeHead(status, {
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "no-cache"
-    });
-
-    res.end(JSON.stringify(data));
-}
-
-function read_request_body(req) {
-    return new Promise((resolve, reject) => {
-        let body = "";
-
-        req.on("data", chunk => {
-            body += chunk;
-
-            if (body.length > 64 * 1024) {
-                reject(new Error("Request body too large"));
-                req.destroy();
-            }
-        });
-
-        req.on("end", () => resolve(body));
-        req.on("error", reject);
-    });
-}
-
-async function read_json_body(req) {
-    const body = await read_request_body(req);
-    return body ? JSON.parse(body) : {};
-}
-
-// --------------------------------------------------
-// Status
-// --------------------------------------------------
 
 function get_status() {
-    const devices = load_devices();
+  return {
+    running: Boolean(active_job),
 
-    return {
-        uptime_seconds: Math.floor(process.uptime()),
-        timestamp: new Date().toISOString(),
-        config,
-        devices: devices.length,
-        enabled_devices: devices.filter(is_device_enabled).length,
-        queue_length: job_queue.length,
-        active_job: active_job
-            ? {
-                id: active_job.id,
-                type: active_job.type,
-                serial: active_job.serial,
-                status: active_job.status,
-                started_at: active_job.started_at
-            }
-            : null,
-        next_history_run: next_history_run
-            ? new Date(next_history_run).toISOString()
-            : null
-    };
+    active_job: active_job
+      ? {
+          id: active_job.id,
+          type: active_job.type,
+          serial: active_job.serial,
+          started_at: active_job.started_at
+        }
+      : null,
+
+    queued_jobs: job_queue.length,
+
+    next_history_run: next_history_run
+      ? new Date(next_history_run).toISOString()
+      : null,
+
+    history_interval_minutes:
+      config.history_interval_minutes,
+
+    history_lookback_hours:
+      get_lookback_hours(),
+
+    last_job: last_job
+      ? {
+          id: last_job.id,
+          type: last_job.type,
+          status: last_job.status,
+          finished_at: last_job.finished_at,
+          error: last_job.error
+        }
+      : null
+  };
 }
 
-// --------------------------------------------------
-// API
-// --------------------------------------------------
+function metric_value(record, metric) {
+  if (!record) return null;
 
-async function handle_api(req, res, pathname, search_params) {
-    let devices = load_devices();
+  if (metric === "voc") {
+    return record.voc ?? record.voc_ppb ?? null;
+  }
 
-    if (req.method === "GET" && pathname === "/api/devices") {
-        return send_json(res, 200, devices);
-    }
+  if (metric === "voc_ppb") {
+    return record.voc_ppb ?? record.voc ?? null;
+  }
 
-    if (req.method === "GET" && pathname === "/api/data") {
-        return send_json(res, 200, devices.map(get_device_summary));
-    }
+  const value = record[metric];
 
-    if (req.method === "GET" && pathname === "/api/status") {
-        return send_json(res, 200, get_status());
-    }
+  return typeof value === "number" &&
+    Number.isFinite(value)
+    ? value
+    : null;
+}
 
-    if (req.method === "GET" && pathname === "/api/jobs") {
-        return send_json(res, 200, {
-            active: active_job,
-            queued: job_queue,
-            recent: job_history
+function get_comparison(serials, metric, hours) {
+  const cutoff = hours > 0
+    ? Date.now() / 1000 - hours * 3600
+    : 0;
+
+  const devices = read_devices().filter(device =>
+    serials.includes(String(device.serial))
+  );
+
+  return devices.map(device => {
+    const records = load_device_history(device);
+
+    const points = records
+      .filter(record => record._timestamp >= cutoff)
+      .map(record => ({
+        x: record._timestamp * 1000,
+        y: metric_value(record, metric)
+      }))
+      .filter(point => point.y !== null);
+
+    return {
+      serial: device.serial,
+      name: device.name || device.model,
+      model: device.model,
+      points
+    };
+  });
+}
+
+async function handle_api(req, res, url) {
+  const pathname = url.pathname;
+
+  // ----------------------------------------------
+  // Devices
+  // ----------------------------------------------
+
+  if (
+    req.method === "GET" &&
+    pathname === "/api/devices"
+  ) {
+    return send_json(
+      res,
+      200,
+      read_devices().map(get_device_data)
+    );
+  }
+
+  if (
+    req.method === "GET" &&
+    pathname === "/api/data"
+  ) {
+    const devices = read_devices().map(device => {
+      const data = get_device_data(device);
+
+      return {
+        ...data,
+        history: undefined
+      };
+    });
+
+    return send_json(res, 200, {
+      devices,
+      generated_at: new Date().toISOString()
+    });
+  }
+
+  // ----------------------------------------------
+  // Collector status and jobs
+  // ----------------------------------------------
+
+  if (
+    req.method === "GET" &&
+    pathname === "/api/status"
+  ) {
+    return send_json(res, 200, get_status());
+  }
+
+  if (
+    req.method === "GET" &&
+    pathname === "/api/jobs"
+  ) {
+    return send_json(res, 200, {
+      active: active_job,
+      queued: job_queue,
+      last: last_job
+    });
+  }
+
+  // ----------------------------------------------
+  // Configuration
+  // ----------------------------------------------
+
+  if (
+    req.method === "GET" &&
+    pathname === "/api/config"
+  ) {
+    return send_json(res, 200, {
+      history_interval_minutes:
+        config.history_interval_minutes,
+
+      history_lookback_hours:
+        get_lookback_hours(),
+
+      device_connect_delay_seconds:
+        config.device_connect_delay_seconds
+    });
+  }
+
+  if (
+    req.method === "POST" &&
+    pathname === "/api/config"
+  ) {
+    const body = await read_body(req);
+
+    if (body.history_interval_minutes !== undefined) {
+      const interval = Number(
+        body.history_interval_minutes
+      );
+
+      if (
+        !Number.isFinite(interval) ||
+        interval < 5 ||
+        interval > 10080
+      ) {
+        return send_json(res, 400, {
+          error:
+            "Polling interval must be between 5 minutes and 7 days."
         });
+      }
+
+      config.history_interval_minutes = interval;
     }
 
-    if (req.method === "GET" && pathname === "/api/config") {
-        return send_json(res, 200, config);
+    if (body.device_connect_delay_seconds !== undefined) {
+      const delay = Number(
+        body.device_connect_delay_seconds
+      );
+
+      if (
+        !Number.isFinite(delay) ||
+        delay < 0 ||
+        delay > 120
+      ) {
+        return send_json(res, 400, {
+          error:
+            "Device connection delay must be between 0 and 120 seconds."
+        });
+      }
+
+      config.device_connect_delay_seconds = delay;
     }
 
-    if (req.method === "POST" && pathname === "/api/config") {
-        try {
-            const incoming = await read_json_body(req);
-            const allowed = [
-                "history_interval_minutes",
-                "history_hours",
-                "device_connect_delay_seconds"
-            ];
+    save_config();
+    schedule_history();
 
-            for (const key of allowed) {
-                if (incoming[key] !== undefined) {
-                    const value = Number(incoming[key]);
-                    if (!Number.isFinite(value) || value < 0) {
-                        throw new Error(`Invalid config value: ${key}`);
-                    }
-                    config[key] = value;
-                }
-            }
+    return send_json(res, 200, {
+      ok: true,
 
-            fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
-            schedule_history();
+      history_interval_minutes:
+        config.history_interval_minutes,
 
-            return send_json(res, 200, { success: true, config });
-        } catch (err) {
-            return send_json(res, 400, { success: false, error: err.message });
-        }
+      history_lookback_hours:
+        get_lookback_hours(),
+
+      device_connect_delay_seconds:
+        config.device_connect_delay_seconds
+    });
+  }
+
+  // ----------------------------------------------
+  // Comparisons
+  // ----------------------------------------------
+
+  if (
+    req.method === "GET" &&
+    pathname === "/api/compare"
+  ) {
+    const serials = (
+      url.searchParams.get("serials") || ""
+    ).split(",").filter(Boolean);
+
+    const metric =
+      url.searchParams.get("metric") ||
+      "temperature_c";
+
+    const range =
+      url.searchParams.get("hours") || "24";
+
+    const hours = range === "all"
+      ? 0
+      : Math.max(1, Number(range) || 24);
+
+    return send_json(res, 200, {
+      metric,
+      hours: range === "all" ? null : hours,
+      series: get_comparison(serials, metric, hours)
+    });
+  }
+
+  // ----------------------------------------------
+  // Individual device history
+  // ----------------------------------------------
+
+  const device_match = pathname.match(
+    /^\/api\/device\/([^/]+)$/
+  );
+
+  if (device_match && req.method === "GET") {
+    const serial = decodeURIComponent(device_match[1]);
+
+    const device = read_devices().find(
+      item => String(item.serial) === serial
+    );
+
+    if (!device) {
+      return send_json(res, 404, {
+        error: "Device not found"
+      });
     }
 
-    // Device rename and enable/disable.
-    const edit_match = pathname.match(/^\/api\/device\/([^/]+)$/);
+    return send_json(res, 200, {
+      device: get_device_data(device),
+      history: load_device_history(device),
+      acp: load_device_acp(device)
+    });
+  }
 
-    if (req.method === "PATCH" && edit_match) {
-        try {
-            const serial = decodeURIComponent(edit_match[1]);
-            const body = await read_json_body(req);
-            const index = devices.findIndex(device => device.serial === serial);
+  // ----------------------------------------------
+  // Device management
+  // ----------------------------------------------
 
-            if (index === -1) {
-                return send_json(res, 404, { error: "Device not found" });
-            }
+  const patch_match = pathname.match(
+    /^\/api\/device\/([^/]+)$/
+  );
 
-            if (body.name !== undefined) {
-                if (typeof body.name !== "string" || !body.name.trim()) {
-                    throw new Error("Device name cannot be empty");
-                }
-                devices[index].name = body.name.trim().slice(0, 60);
-            }
+  if (patch_match && req.method === "PATCH") {
+    const serial = decodeURIComponent(patch_match[1]);
+    const body = await read_body(req);
+    const devices = read_devices();
 
-            if (body.enabled !== undefined) {
-                if (typeof body.enabled !== "boolean") {
-                    throw new Error("enabled must be true or false");
-                }
-                devices[index].enabled = body.enabled;
-            }
+    const device = devices.find(
+      item => String(item.serial) === serial
+    );
 
-            save_devices(devices);
-            return send_json(res, 200, { success: true, device: devices[index] });
-        } catch (err) {
-            return send_json(res, 400, { success: false, error: err.message });
-        }
+    if (!device) {
+      return send_json(res, 404, {
+        error: "Device not found"
+      });
     }
 
-    // Compact comparison payload: only requested serials and measurement.
-    if (req.method === "GET" && pathname === "/api/compare") {
-        try {
-            const serials = (search_params.get("serials") || "")
-                .split(",")
-                .map(value => value.trim())
-                .filter(Boolean)
-                .slice(0, 25);
+    if (body.name !== undefined) {
+      const name = String(body.name).trim();
 
-            const metric = search_params.get("metric") || "temperature_c";
-            const hours_value = search_params.get("hours") || "24";
-            const hours = hours_value === "all" ? null : Number(hours_value);
+      if (!name || name.length > 60) {
+        return send_json(res, 400, {
+          error: "Name must be 1–60 characters."
+        });
+      }
 
-            if (!serials.length) {
-                throw new Error("Select at least one device");
-            }
-
-            if (hours !== null && (!Number.isFinite(hours) || hours <= 0)) {
-                throw new Error("Invalid time range");
-            }
-
-            return send_json(
-                res,
-                200,
-                get_comparison_data(serials, metric, hours)
-            );
-        } catch (err) {
-            return send_json(res, 400, { error: err.message });
-        }
+      device.name = name;
     }
 
-    if (req.method === "POST" && pathname === "/api/query") {
-        return send_json(res, 202, create_job("manual-query"));
+    if (body.enabled !== undefined) {
+      device.enabled = Boolean(body.enabled);
     }
 
-    if (req.method === "POST" && pathname === "/api/query/full") {
-        return send_json(
-            res,
-            202,
-            create_job("manual-full-history", { full: true })
-        );
+    save_devices(devices);
+
+    return send_json(res, 200, {
+      ok: true,
+      device
+    });
+  }
+
+  // ----------------------------------------------
+  // Manual collection
+  // ----------------------------------------------
+
+  if (
+    req.method === "POST" &&
+    pathname === "/api/query"
+  ) {
+    const job = enqueue_job("manual-history");
+
+    return send_json(res, 202, {
+      ok: true,
+      job
+    });
+  }
+
+  if (
+    req.method === "POST" &&
+    pathname === "/api/query/full"
+  ) {
+    const job = enqueue_job(
+      "manual-full-history",
+      { full: true }
+    );
+
+    return send_json(res, 202, {
+      ok: true,
+      job
+    });
+  }
+
+  const query_device_match = pathname.match(
+    /^\/api\/query\/([^/]+)$/
+  );
+
+  if (req.method === "POST" && query_device_match) {
+    const serial = decodeURIComponent(
+      query_device_match[1]
+    );
+
+    if (
+      !read_devices().some(
+        device => String(device.serial) === serial
+      )
+    ) {
+      return send_json(res, 404, {
+        error: "Device not found"
+      });
     }
 
-    const device_match = pathname.match(/^\/api\/device\/([^/]+)$/);
+    const job = enqueue_job(
+      "manual-device-history",
+      { serial }
+    );
 
-    if (req.method === "GET" && device_match) {
-        const serial = decodeURIComponent(device_match[1]);
-        const device = devices.find(item => item.serial === serial);
+    return send_json(res, 202, {
+      ok: true,
+      job
+    });
+  }
 
-        if (!device) {
-            return send_json(res, 404, { error: "Device not found" });
-        }
+  const full_device_match = pathname.match(
+    /^\/api\/query\/full\/([^/]+)$/
+  );
 
-        return send_json(res, 200, get_device_data(device));
+  if (
+    req.method === "POST" &&
+    full_device_match
+  ) {
+    const serial = decodeURIComponent(
+      full_device_match[1]
+    );
+
+    if (
+      !read_devices().some(
+        device => String(device.serial) === serial
+      )
+    ) {
+      return send_json(res, 404, {
+        error: "Device not found"
+      });
     }
 
-    const query_match = pathname.match(/^\/api\/query\/([^/]+)$/);
+    const job = enqueue_job(
+      "manual-device-full-history",
+      {
+        serial,
+        full: true
+      }
+    );
 
-    if (req.method === "POST" && query_match) {
-        const serial = decodeURIComponent(query_match[1]);
-        const device = devices.find(item => item.serial === serial);
+    return send_json(res, 202, {
+      ok: true,
+      job
+    });
+  }
 
-        if (!device) return send_json(res, 404, { error: "Device not found" });
-        if (!is_device_enabled(device)) {
-            return send_json(res, 409, { error: "Device is disabled" });
-        }
-
-        return send_json(
-            res,
-            202,
-            create_job("manual-device-query", { serial })
-        );
-    }
-
-    const full_match = pathname.match(/^\/api\/query\/full\/([^/]+)$/);
-
-    if (req.method === "POST" && full_match) {
-        const serial = decodeURIComponent(full_match[1]);
-        const device = devices.find(item => item.serial === serial);
-
-        if (!device) return send_json(res, 404, { error: "Device not found" });
-        if (!is_device_enabled(device)) {
-            return send_json(res, 409, { error: "Device is disabled" });
-        }
-
-        return send_json(
-            res,
-            202,
-            create_job("manual-device-full-history", { serial, full: true })
-        );
-    }
-
-    return send_json(res, 404, { error: "API endpoint not found" });
+  return send_json(res, 404, {
+    error: "API endpoint not found"
+  });
 }
 
 // --------------------------------------------------
 // Static files
 // --------------------------------------------------
 
-const MIME_TYPES = {
+function content_type(file) {
+  const ext = path.extname(file).toLowerCase();
+
+  return ({
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
-    ".js": "application/javascript; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".ico": "image/x-icon"
-};
+  })[ext] || "application/octet-stream";
+}
 
-function serve_static(req, res, pathname) {
-    let decoded_path;
+function serve_static(req, res, url) {
+  const requested = url.pathname === "/"
+    ? "/index.html"
+    : decodeURIComponent(url.pathname);
 
-    try {
-        decoded_path = decodeURIComponent(pathname);
-    } catch {
-        res.writeHead(400);
-        return res.end("Bad request");
+  const file = path.resolve(
+    PUBLIC_DIR,
+    `.${requested}`
+  );
+
+  if (
+    !file.startsWith(`${PUBLIC_DIR}${path.sep}`) &&
+    file !== path.join(PUBLIC_DIR, "index.html")
+  ) {
+    res.writeHead(403);
+    return res.end("Forbidden");
+  }
+
+  fs.readFile(file, (error, data) => {
+    if (error) {
+      res.writeHead(404);
+      return res.end("Not found");
     }
 
-    const file_path = path.resolve(PUBLIC_DIR, `.${decoded_path}`);
-    const relative_path = path.relative(PUBLIC_DIR, file_path);
-
-    if (relative_path.startsWith("..") || path.isAbsolute(relative_path)) {
-        res.writeHead(403);
-        return res.end("Forbidden");
-    }
-
-    fs.readFile(file_path, (err, data) => {
-        if (err) {
-            res.writeHead(404);
-            return res.end("Not found");
-        }
-
-        res.writeHead(200, {
-            "Content-Type":
-                MIME_TYPES[path.extname(file_path)] || "application/octet-stream"
-        });
-        res.end(data);
+    res.writeHead(200, {
+      "Content-Type": content_type(file),
+      "Cache-Control": "no-cache"
     });
+
+    res.end(data);
+  });
 }
 
 // --------------------------------------------------
-// Server
+// HTTP server
 // --------------------------------------------------
 
-const server = http.createServer(async (req, res) => {
+const server = http.createServer(
+  async (req, res) => {
     let url;
 
     try {
-        url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+      url = new URL(
+        req.url,
+        `http://${req.headers.host || "localhost"}`
+      );
     } catch {
-        res.writeHead(400);
-        return res.end("Bad request");
+      return send_json(res, 400, {
+        error: "Invalid URL"
+      });
     }
 
     if (url.pathname.startsWith("/api/")) {
-        try {
-            await handle_api(req, res, url.pathname, url.searchParams);
-        } catch (err) {
-            console.error("API error:", err);
-            if (!res.headersSent) {
-                send_json(res, 500, { error: "Internal server error" });
-            }
+      try {
+        await handle_api(req, res, url);
+      } catch (error) {
+        console.error("API error:", error);
+
+        if (!res.headersSent) {
+          send_json(res, 500, {
+            error: error.message
+          });
         }
-        return;
+      }
+
+      return;
     }
 
-    serve_static(req, res, url.pathname);
+    serve_static(req, res, url);
+  }
+);
+
+const PORT = Number(config.port) || 3000;
+
+server.listen(PORT, () => {
+  console.log(
+    `Airthings Dashboard V3 running at http://localhost:${PORT}`
+  );
+
+  console.log(`History directory: ${HISTORY_DIR}`);
+
+  start_scheduler();
 });
 
-server.listen(config.port, () => {
-    console.log("---------------------------------------");
-    console.log(" Airthings Dashboard Server");
-    console.log("---------------------------------------");
-    console.log(` Port: ${config.port}`);
-    console.log(` Project: ${PROJECT_DIR}`);
-    console.log(` History: ${HISTORY_DIR}`);
-    console.log("---------------------------------------");
-    start_scheduler();
-});
+// --------------------------------------------------
+// Shutdown
+// --------------------------------------------------
 
 function shutdown() {
-    console.log("Shutting down dashboard server...");
-    if (history_timer) clearInterval(history_timer);
-    server.close(() => process.exit(0));
+  if (shutting_down) return;
+
+  shutting_down = true;
+
+  if (scheduler_timer) {
+    clearInterval(scheduler_timer);
+  }
+
+  server.close(() => process.exit(0));
+
+  setTimeout(
+    () => process.exit(0),
+    3000
+  ).unref();
 }
 
 process.on("SIGINT", shutdown);
