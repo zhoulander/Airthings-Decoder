@@ -329,6 +329,358 @@ button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--li
 }
 @media(max-width:1050px){.stats{grid-template-columns:repeat(2,1fr)}.device-grid{grid-template-columns:repeat(2,1fr)}.two-col,.device-detail{grid-template-columns:1fr}}
 @media(max-width:700px){.app{display:block}.sidebar{display:none}.main{padding:19px 14px 90px}.topbar{align-items:flex-start}.topbar h1{font-size:24px}.top-actions .status-pill{display:none}.stats{gap:9px}.card{padding:14px}.stat-value{font-size:24px}.device-grid{grid-template-columns:1fr}.mobile-nav{position:fixed;z-index:4;bottom:0;left:0;right:0;display:grid;grid-template-columns:repeat(4,1fr);background:#0b131d;border-top:1px solid var(--line);padding:7px 4px calc(7px + env(safe-area-inset-bottom))}.mobile-nav button{border:0;background:transparent;padding:7px 2px;color:var(--muted);font-size:10px;display:grid;gap:2px;justify-items:center}.mobile-nav button.active{color:var(--accent)}.mobile-nav span:first-child{font-size:17px}.device-row{align-items:flex-start;flex-wrap:wrap}.device-row-actions{width:100%}.settings-grid{grid-template-columns:1fr}.toolbar select{max-width:100%;flex:1}.chart-wrap{height:220px}}
+
+/* Outdoor conditions */
+
+/* Main collapsible card */
+details.outdoor-card {
+  display: block;
+  margin-top: 16px;
+  padding: 20px;
+}
+
+details.outdoor-card > summary {
+  display: block;
+  cursor: pointer;
+  list-style: none;
+  padding: 0;
+}
+
+details.outdoor-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.outdoor-card > summary::marker {
+  content: "";
+}
+
+/* Compact weather heading */
+.outdoor-summary-line {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  min-height: 44px;
+}
+
+.outdoor-summary-line .weather-icon {
+  font-size: 30px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.outdoor-summary-line strong {
+  font-size: 20px;
+  font-weight: 700;
+  white-space: nowrap;
+  letter-spacing: -.4px;
+}
+
+.outdoor-summary-detail {
+  color: var(--muted);
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.outdoor-chevron {
+  color: var(--muted);
+  font-size: 22px;
+  margin-left: auto;
+  flex-shrink: 0;
+  transition: transform .2s ease;
+}
+
+.outdoor-card[open] .outdoor-chevron {
+  transform: rotate(180deg);
+}
+
+/* Expanded content */
+.outdoor-expanded {
+  padding-top: 20px;
+}
+
+.outdoor-readings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.outdoor-reading {
+  background: #0c1520;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 13px;
+  min-width: 0;
+}
+
+.outdoor-reading strong {
+  display: block;
+  font-size: 21px;
+  letter-spacing: -.04em;
+  white-space: nowrap;
+}
+
+.outdoor-reading span {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 3px;
+}
+
+/* Location picker */
+.outdoor-location-picker {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.outdoor-location-picker summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  user-select: none;
+  list-style: none;
+}
+
+.outdoor-location-picker summary::-webkit-details-marker {
+  display: none;
+}
+
+.outdoor-location-picker summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 9px;
+  transition: transform .2s;
+}
+
+.outdoor-location-picker[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.outdoor-location-content {
+  padding-top: 14px;
+}
+
+.outdoor-search-row {
+  display: flex;
+  gap: 8px;
+}
+
+.outdoor-search-row input {
+  flex: 1;
+  min-width: 0;
+  background: #0c1520;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  padding: 9px 11px;
+}
+
+.outdoor-search-results {
+  display: grid;
+  gap: 6px;
+}
+
+.outdoor-search-result {
+  width: 100%;
+  text-align: left;
+  background: #0c1520;
+  border: 1px solid var(--line);
+  color: var(--text);
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.outdoor-search-result:hover {
+  background: #172637;
+  border-color: #54728c;
+}
+
+.outdoor-expanded > button {
+  margin-top: 12px;
+}
+
+/* Attribution */
+.outdoor-card .footer-note {
+  line-height: 1.6;
+}
+
+.outdoor-card a {
+  color: var(--blue);
+  text-decoration: none;
+}
+
+.outdoor-card a:hover {
+  text-decoration: underline;
+}
+
+/* Mobile */
+@media(max-width:700px) {
+  .outdoor-card {
+    padding: 15px;
+  }
+
+  .outdoor-summary-line {
+    gap: 9px;
+    flex-wrap: wrap;
+  }
+
+  .outdoor-summary-line .weather-icon {
+    font-size: 25px;
+  }
+
+  .outdoor-summary-line strong {
+    font-size: 18px;
+  }
+
+  .outdoor-summary-detail {
+    font-size: 13px;
+  }
+
+  .outdoor-chevron {
+    margin-left: auto;
+  }
+
+  .outdoor-readings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .outdoor-search-row {
+    flex-direction: column;
+  }
+}
+
+/* Full photographic weather background */
+
+details.outdoor-card {
+  background-color: #101923;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  transition: background-image .5s ease;
+  overflow: hidden;
+}
+
+/* Clear sky */
+details.outdoor-card[data-weather="clear"] {
+  background-image:
+    linear-gradient(180deg, rgba(8,17,27,.35), rgba(8,17,27,.78)),
+    url("/images/weather/clear.jpg");
+}
+
+/* Partly cloudy */
+details.outdoor-card[data-weather="partly"] {
+  background-image:
+    linear-gradient(180deg, rgba(8,17,27,.4), rgba(8,17,27,.82)),
+    url("/images/weather/partly.jpg");
+}
+
+/* Overcast */
+details.outdoor-card[data-weather="cloudy"] {
+  background-image:
+    linear-gradient(180deg, rgba(8,17,27,.45), rgba(8,17,27,.85)),
+    url("/images/weather/cloudy.jpg");
+}
+
+/* Fog */
+details.outdoor-card[data-weather="fog"] {
+  background-image:
+    linear-gradient(180deg, rgba(8,17,27,.35), rgba(8,17,27,.82)),
+    url("/images/weather/fog.jpg");
+}
+
+/* Rain */
+details.outdoor-card[data-weather="rain"] {
+  background-image:
+    linear-gradient(180deg, rgba(5,13,23,.45), rgba(5,13,23,.88)),
+    url("/images/weather/rain.jpg");
+}
+
+/* Snow */
+details.outdoor-card[data-weather="snow"] {
+  background-image:
+    linear-gradient(180deg, rgba(8,17,27,.35), rgba(8,17,27,.82)),
+    url("/images/weather/snow.jpg");
+}
+
+/* Thunderstorms */
+details.outdoor-card[data-weather="storm"] {
+  background-image:
+    linear-gradient(180deg, rgba(4,8,18,.45), rgba(4,8,18,.9)),
+    url("/images/weather/storm.jpg");
+}
+
+/* Glass-like reading tiles */
+.outdoor-reading {
+  background: rgba(8,17,27,.70) !important;
+  border-color: rgba(255,255,255,.13) !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Location picker and controls */
+.outdoor-location-picker {
+  border-color: rgba(255,255,255,.2);
+}
+
+.outdoor-location-picker summary,
+.outdoor-card .footer-note {
+  color: rgba(255,255,255,.7);
+}
+
+.outdoor-search-row input,
+.outdoor-search-result {
+  background: rgba(8,17,27,.8);
+  backdrop-filter: blur(8px);
+}
+/* Nighttime weather backgrounds */
+
+details.outdoor-card[data-weather$="-night"] {
+  background-position: center;
+}
+
+details.outdoor-card[data-weather="clear-night"] {
+  background-image:
+    linear-gradient(180deg, rgba(5,10,25,.30), rgba(5,10,25,.72)),
+    url("/images/weather/clear-night.jpg");
+}
+
+details.outdoor-card[data-weather="partly-night"] {
+  background-image:
+    linear-gradient(180deg, rgba(5,10,25,.35), rgba(5,10,25,.76)),
+    url("/images/weather/partly-night.jpg");
+}
+
+details.outdoor-card[data-weather="cloudy-night"] {
+  background-image:
+    linear-gradient(180deg, rgba(5,10,25,.35), rgba(5,10,25,.78)),
+    url("/images/weather/cloudy-night.jpg");
+}
+
+details.outdoor-card[data-weather="fog-night"] {
+  background-image:
+    linear-gradient(180deg, rgba(5,10,25,.3), rgba(5,10,25,.76)),
+    url("/images/weather/fog-night.jpg");
+}
+
+details.outdoor-card[data-weather="rain-night"] {
+  background-image:
+    linear-gradient(180deg, rgba(5,10,25,.3), rgba(5,10,25,.8)),
+    url("/images/weather/rain-night.jpg");
+}
+
+details.outdoor-card[data-weather="snow-night"] {
+  background-image:
+    linear-gradient(180deg, rgba(5,10,25,.25), rgba(5,10,25,.72)),
+    url("/images/weather/snow-night.jpg");
+}
+
+details.outdoor-card[data-weather="storm-night"] {
+  background-image:
+    linear-gradient(180deg, rgba(5,10,25,.25), rgba(5,10,25,.82)),
+    url("/images/weather/storm-night.jpg");
+}
 </style>
 </head>
 <body>
@@ -364,7 +716,7 @@ button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--li
 
   <main class="main">
     <header class="topbar">
-      <div><div class="eyebrow">Airthings / Local</div><h1 id="page-title">Overview</h1><p class="subtitle" id="page-subtitle">Your indoor environment, at a glance.</p></div>
+      <div><div class="eyebrow">Airthings / Local</div><h1 id="page-title">Overview</h1><p class="subtitle" id="page-subtitle">Your environment, indoors and outdoors.</p></div>
       <div class="top-actions"><span class="status-pill" id="header-status">● Connecting</span><button class="ghost" onclick="refresh_all()">↻ Refresh</button></div>
     </header>
 
@@ -377,6 +729,56 @@ button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--li
       </div>
       <div class="section-head"><div><h2>Your devices</h2><p>Choose a device to inspect its readings and history.</p></div><button onclick="show_page('devices')">All devices →</button></div>
       <div class="grid device-grid" id="overview-devices"><div class="empty">Loading devices…</div></div>
+      
+      
+<details class="card outdoor-card" id="outdoor-card">
+  <summary class="outdoor-summary">
+    <div class="outdoor-summary-line">
+      <span class="weather-icon" id="weather-icon">🌤️</span>
+      <strong id="weather-description">Loading weather…</strong>
+      <span class="outdoor-summary-detail" id="weather-detail">
+        Current outdoor conditions
+      </span>
+      <span id="outdoor-location-label" hidden></span>
+      <span class="outdoor-chevron">⌄</span>
+    </div>
+  </summary>
+
+  <div class="outdoor-expanded">
+    <div class="outdoor-readings" id="outdoor-readings">
+      <div class="muted">Loading outdoor conditions…</div>
+    </div>
+
+    <details class="outdoor-location-picker">
+      <summary>⌖ Change outdoor location</summary>
+      <div class="outdoor-location-content">
+        <div class="field">
+          <label for="outdoor-search">Search address, postal code, or city</label>
+          <div class="outdoor-search-row">
+            <input
+              id="outdoor-search"
+              type="text"
+              placeholder="Enter a location…"
+              maxlength="200"
+            >
+            <button class="primary" onclick="search_outdoor()">Search</button>
+          </div>
+        </div>
+        <div id="outdoor-search-results"></div>
+      </div>
+    </details>
+
+    <div class="footer-note">
+      Weather and air quality are model estimates from Open-Meteo, not local sensor measurements.
+      Location search © OpenStreetMap contributors.
+      <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>
+      ·
+      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>
+    </div>
+
+    <button class="ghost" onclick="load_outdoor()">↻ Refresh</button>
+  </div>
+</details>
 
       <div class="section-head" style="margin-top:22px">
         <div>
@@ -386,7 +788,6 @@ button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--li
         <button class="primary" onclick="add_dashboard_panel()">＋ Add panel</button>
       </div>
       <div id="dashboard-panels" class="dashboard-panels"></div>
-
       <div class="card" style="margin-top:16px">
         <div class="section-head">
           <div><h2>Collector</h2><p>Collection activity</p></div>
@@ -462,7 +863,8 @@ const state = {
   charts: {},
   selected_serial: null,
   dashboard_panels: [],
-  jobs_poll_timer: null
+  jobs_poll_timer: null,
+  outdoor_search_results: []
 };
 
 const DASHBOARD_METRICS = [
@@ -499,6 +901,199 @@ const fmt = (value, digits = 1) =>
 const display_time = value => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString() : "No readings yet";
 function toast(message){const el=$("toast");el.textContent=message;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),2800)}
 async function api(url, options={}){const response=await fetch(url,{...options,headers:{"Content-Type":"application/json",...(options.headers||{})}});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||`Request failed (${response.status})`);return data}
+// --------------------------------------------------
+// Outdoor conditions
+// --------------------------------------------------
+
+async function search_outdoor() {
+  const query = $("outdoor-search").value.trim();
+  const results = $("outdoor-search-results");
+
+  if (query.length < 3) {
+    toast("Enter at least 3 characters.");
+    return;
+  }
+
+  results.innerHTML = '<div class="muted">Searching…</div>';
+
+  try {
+    const data = await api(
+      `/api/outdoor/search?q=${encodeURIComponent(query)}`
+    );
+
+    state.outdoor_search_results = data.results || [];
+
+    if (!state.outdoor_search_results.length) {
+      results.innerHTML =
+        '<div class="muted">No matching locations found.</div>';
+      return;
+    }
+
+    results.innerHTML = `
+      <div class="outdoor-search-results">
+        ${state.outdoor_search_results.map((item, index) => `
+          <button
+            class="outdoor-search-result"
+            onclick="select_outdoor_location(${index})">
+            <span>📍 ${escape_html(item.name)}</span>
+          </button>
+        `).join("")}
+      </div>
+    `;
+  } catch (error) {
+    results.innerHTML = "";
+    toast(error.message);
+  }
+}
+
+async function select_outdoor_location(index) {
+  const location = state.outdoor_search_results[index];
+  if (!location) return;
+
+  try {
+    await api("/api/outdoor/location", {
+      method: "POST",
+      body: JSON.stringify(location)
+    });
+
+    $("outdoor-search-results").innerHTML = "";
+    $("outdoor-search").value = "";
+
+    toast("Outdoor location saved.");
+
+    await load_outdoor();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function outdoor_tile(label, value, unit = "", digits = 1) {
+  return `
+    <div class="outdoor-reading">
+      <strong>${value === null || value === undefined ? "—" : fmt(value, digits)}${unit}</strong>
+      <span>${label}</span>
+    </div>
+  `;
+}
+
+function get_weather_condition(code) {
+  if (code === 0) return ["☀️", "Clear sky"];
+  if (code === 1) return ["🌤️", "Mainly clear"];
+  if (code === 2) return ["⛅", "Partly cloudy"];
+  if (code === 3) return ["☁️", "Overcast"];
+
+  if ([45, 48].includes(code)) return ["🌫️", "Foggy"];
+
+  if ([51, 53, 55, 56, 57].includes(code))
+    return ["🌦️", "Drizzle"];
+
+  if ([61, 63, 65, 66, 67].includes(code))
+    return ["🌧️", "Rain"];
+
+  if ([71, 73, 75, 77].includes(code))
+    return ["❄️", "Snow"];
+
+  if ([80, 81, 82].includes(code))
+    return ["🌧️", "Rain showers"];
+
+  if ([85, 86].includes(code))
+    return ["🌨️", "Snow showers"];
+
+  if ([95, 96, 99].includes(code))
+    return ["⛈️", "Thunderstorms"];
+
+  return ["🌡️", "Current conditions"];
+}
+
+async function load_outdoor() {
+  try {
+    const data = await api("/api/outdoor");
+
+    const weather = data.weather || {};
+    const air = data.air || {};
+    const [weather_icon, weather_description] =
+      get_weather_condition(weather.weather_code);
+
+    const code = Number(weather.weather_code);
+
+    let scene = "cloudy";
+
+    if (code === 0) scene = "clear";
+    else if ([1, 2].includes(code)) scene = "partly";
+    else if (code === 3) scene = "cloudy";
+    else if ([45, 48].includes(code)) scene = "fog";
+    else if ([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82].includes(code)) scene = "rain";
+    else if ([71, 73, 75, 77, 85, 86].includes(code)) scene = "snow";
+    else if ([95, 96, 99].includes(code)) scene = "storm";
+
+
+    const now = new Date();
+    const sunrise = weather.sunrise ? new Date(weather.sunrise) : null;
+    const sunset = weather.sunset ? new Date(weather.sunset) : null;
+
+    const isNight = sunrise && sunset
+      ? now < sunrise || now >= sunset
+      : false;
+
+    const sceneVariant = isNight ? `${scene}-night` : scene;
+
+    $("outdoor-card")?.setAttribute("data-weather", sceneVariant);
+
+    $("weather-icon").textContent = weather_icon;
+    $("weather-description").textContent = weather_description;
+
+
+    $("weather-detail").textContent =
+      `${fmt(weather.temperature_2m, 1)}°C · Feels like ${fmt(weather.apparent_temperature, 1)}°C`;
+
+    $("outdoor-location-label").textContent =
+      data.location?.name || "Unknown location";
+
+    $("outdoor-readings").innerHTML = [
+      outdoor_tile(
+        "Temperature",
+        weather.temperature_2m,
+        " °C"
+      ),
+      outdoor_tile(
+        "Feels like",
+        weather.apparent_temperature,
+        " °C"
+      ),
+      outdoor_tile(
+        "Humidity",
+        weather.relative_humidity_2m,
+        "%"
+      ),
+      outdoor_tile(
+        "Pressure",
+        weather.pressure_msl,
+        " hPa"
+      ),
+      outdoor_tile(
+        "PM2.5",
+        air.pm2_5,
+        " µg/m³"
+      ),
+      outdoor_tile(
+        "Ozone (O₃)",
+        air.ozone,
+        " µg/m³"
+      )
+    ].join("");
+
+    const fetched = data.fetched_at
+      ? new Date(data.fetched_at).toLocaleTimeString()
+      : "Unknown";
+
+    $("outdoor-location-label").textContent +=
+      ` · Updated ${fetched}`;
+
+  } catch (error) {
+    $("outdoor-readings").innerHTML =
+      `<div class="muted">${escape_html(error.message)}</div>`;
+  }
+}
 function show_page(page){document.querySelectorAll(".page").forEach(el=>el.classList.toggle("active",el.id===`page-${page}`));document.querySelectorAll("[data-page]").forEach(el=>el.classList.toggle("active",el.dataset.page===page));$("page-title").textContent=PAGE_INFO[page][0];$("page-subtitle").textContent=PAGE_INFO[page][1];if(page==="explore")render_comparison();if(page==="collector"){load_config();load_jobs()}if(page==="devices")load_devices()}
 document.querySelectorAll("[data-page]").forEach(button=>button.addEventListener("click",()=>show_page(button.dataset.page)));
 
@@ -1054,8 +1649,18 @@ async function render_comparison() {
   }
 }
 function reset_compare_zoom(){state.charts.compare?.resetZoom()}
-async function load_config(){try{state.config=await api("/api/config");const c=state.config;$("poll-interval").value=String(c.history_interval_minutes);$("connect-delay").value=c.device_connect_delay_seconds??5;$("lookback-preview").textContent=`${c.history_lookback_hours} hours`;$("collector-interval").textContent=`${c.history_interval_minutes}m`;$("collector-lookback").textContent=`${c.history_lookback_hours}h`;populate_query_devices()}catch(e){toast(e.message)}}
+async function load_config(){try{state.config=await api("/api/config");const c=state.config;
+if (c.outdoor_location) {
+  $("outdoor-location-label").textContent =
+    c.outdoor_location.name;
+}
+$("poll-interval").value=String(c.history_interval_minutes);$("connect-delay").value=c.device_connect_delay_seconds??5;$("lookback-preview").textContent=`${c.history_lookback_hours} hours`;$("collector-interval").textContent=`${c.history_interval_minutes}m`;$("collector-lookback").textContent=`${c.history_lookback_hours}h`;populate_query_devices()}catch(e){toast(e.message)}}
 $("poll-interval").addEventListener("change",()=>{$("lookback-preview").textContent=`${Math.ceil(Number($("poll-interval").value)/60)+1} hours`});
+$("outdoor-search").addEventListener("keydown", event => {
+  if (event.key === "Enter") {
+    search_outdoor();
+  }
+});
 async function save_settings(){try{const result=await api("/api/config",{method:"POST",body:JSON.stringify({history_interval_minutes:Number($("poll-interval").value),device_connect_delay_seconds:Number($("connect-delay").value)})});state.config=result;await load_config();await refresh_all();toast("Settings saved")}catch(e){toast(e.message)}}
 function populate_query_devices(){$("query-device").innerHTML=state.devices.map(d=>`<option value="${d.serial}">${escape_html(d.name||d.serial)} · ${d.serial}</option>`).join("")}
 async function start_query(endpoint){try{const result=await api(endpoint,{method:"POST",body:"{}"});$("manual-message").textContent=`Job #${result.job.id} queued.`;await load_jobs();toast("Collection job queued")}catch(e){toast(e.message)}}
@@ -1146,8 +1751,12 @@ async function init() {
 
   await load_config();
   await load_jobs();
+  await load_outdoor();
 
   setInterval(poll_status, 5000);
+
+  // Outdoor conditions refresh independently of Airthings polling.
+  setInterval(load_outdoor, 10 * 60 * 1000);
 
   // Refresh actual sensor data quietly once per minute.
   setInterval(async () => {

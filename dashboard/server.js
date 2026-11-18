@@ -1,6 +1,7 @@
 
 "use strict";
 
+const https = require("https");
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -18,7 +19,12 @@ const PYTHON = path.join(PROJECT_DIR, ".venv", "bin", "python");
 const DEFAULT_CONFIG = {
   port: 3000,
   history_interval_minutes: 180,
-  device_connect_delay_seconds: 5
+  device_connect_delay_seconds: 5,
+  outdoor_location: {
+    name: "Markham, Ontario, Canada",
+    latitude: [REDACTED],
+    longitude: [REDACTED]
+  }
 };
 
 let config = load_config();
@@ -44,6 +50,198 @@ function save_config() {
   const temp = `${CONFIG_FILE}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(config, null, 2));
   fs.renameSync(temp, CONFIG_FILE);
+}
+
+// --------------------------------------------------
+// Outdoor weather and air quality
+// --------------------------------------------------
+
+let outdoor_cache = {
+  data: null,
+  fetched_at: 0
+};
+
+let geocode_cache = new Map();
+let last_geocode_request = 0;
+
+function https_json(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const request = https.get(url, {
+      headers: {
+        "Accept": "application/json",
+        ...headers
+      }
+    }, response => {
+      let body = "";
+
+      response.setEncoding("utf8");
+      response.on("data", chunk => body += chunk);
+
+      response.on("end", () => {
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          return reject(
+            new Error(`External API returned HTTP ${response.statusCode}`)
+          );
+        }
+
+        try {
+          resolve(JSON.parse(body));
+        } catch {
+          reject(new Error("Invalid response from external API"));
+        }
+      });
+    });
+
+    request.setTimeout(15000, () => {
+      request.destroy(new Error("External API request timed out"));
+    });
+
+    request.on("error", reject);
+  });
+}
+
+function valid_coordinates(latitude, longitude) {
+  return Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180;
+}
+
+async function search_outdoor_location(query) {
+  const term = String(query || "").trim();
+
+  if (term.length < 3 || term.length > 200) {
+    throw new Error("Enter at least 3 characters (maximum 200).");
+  }
+
+  const cache_key = term.toLowerCase();
+  const cached = geocode_cache.get(cache_key);
+
+  if (cached && Date.now() - cached.time < 10 * 60 * 1000) {
+    return cached.results;
+  }
+
+  // Nominatim public service: maximum one request per second.
+  const wait = Math.max(
+    0,
+    1100 - (Date.now() - last_geocode_request)
+  );
+
+  if (wait) {
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
+
+  last_geocode_request = Date.now();
+
+  const params = new URLSearchParams({
+    q: term,
+    format: "jsonv2",
+    limit: "6",
+    addressdetails: "1"
+  });
+
+  const results = await https_json(
+    `https://nominatim.openstreetmap.org/search?${params}`,
+    {
+      "User-Agent": "AirthingsLocalDashboard/1.0 (personal local weather panel)",
+      "Accept-Language": "en"
+    }
+  );
+
+  const locations = results.map(item => ({
+    name: item.display_name,
+    latitude: Number(item.lat),
+    longitude: Number(item.lon)
+  })).filter(item =>
+    valid_coordinates(item.latitude, item.longitude)
+  );
+
+  geocode_cache.set(cache_key, {
+    time: Date.now(),
+    results: locations
+  });
+
+  return locations;
+}
+
+async function get_outdoor_conditions() {
+  const location = config.outdoor_location;
+
+  if (!location || !valid_coordinates(
+    Number(location.latitude),
+    Number(location.longitude)
+  )) {
+    throw new Error("Outdoor location is not configured.");
+  }
+
+  // Cache conditions for 10 minutes.
+  if (
+    outdoor_cache.data &&
+    Date.now() - outdoor_cache.fetched_at < 10 * 60 * 1000
+  ) {
+    return outdoor_cache.data;
+  }
+
+  const latitude = Number(location.latitude);
+  const longitude = Number(location.longitude);
+
+  const weather_params = new URLSearchParams({
+    latitude: String(latitude),
+    longitude: String(longitude),
+    current: [
+      "temperature_2m",
+      "relative_humidity_2m",
+      "apparent_temperature",
+      "pressure_msl",
+      "wind_speed_10m",
+      "weather_code"
+    ].join(","),
+    daily: "sunrise,sunset",
+    timezone: "auto"
+  });
+
+  const air_params = new URLSearchParams({
+    latitude: String(latitude),
+    longitude: String(longitude),
+    current: "pm2_5,ozone",
+    timezone: "auto"
+  });
+
+  const [weather, air] = await Promise.all([
+    https_json(
+      `https://api.open-meteo.com/v1/forecast?${weather_params}`
+    ),
+    https_json(
+      `https://air-quality-api.open-meteo.com/v1/air-quality?${air_params}`
+    )
+  ]);
+
+    const data = {
+    location: {
+        name: location.name,
+        latitude,
+        longitude
+    },
+    weather: {
+        ...(weather.current || {}),
+        sunrise: weather.daily?.sunrise?.[0] || null,
+        sunset: weather.daily?.sunset?.[0] || null
+    },
+    weather_units: weather.current_units || {},
+    air: air.current || {},
+    air_units: air.current_units || {},
+    fetched_at: new Date().toISOString(),
+    source: "Open-Meteo"
+    };
+
+  outdoor_cache = {
+    data,
+    fetched_at: Date.now()
+  };
+
+  return data;
 }
 
 function read_devices() {
@@ -478,6 +676,77 @@ async function handle_api(req, res, url) {
   const pathname = url.pathname;
 
   // ----------------------------------------------
+  // Outdoor location search
+  // ----------------------------------------------
+
+  if (
+    req.method === "GET" &&
+    pathname === "/api/outdoor/search"
+  ) {
+    const results = await search_outdoor_location(
+      url.searchParams.get("q")
+    );
+
+    return send_json(res, 200, { results });
+  }
+
+  // ----------------------------------------------
+  // Outdoor location settings
+  // ----------------------------------------------
+
+  if (
+    req.method === "POST" &&
+    pathname === "/api/outdoor/location"
+  ) {
+    const body = await read_body(req);
+
+    const latitude = Number(body.latitude);
+    const longitude = Number(body.longitude);
+    const name = String(body.name || "").trim();
+
+    if (
+      !valid_coordinates(latitude, longitude) ||
+      !name ||
+      name.length > 300
+    ) {
+      return send_json(res, 400, {
+        error: "Invalid location."
+      });
+    }
+
+    config.outdoor_location = {
+      name,
+      latitude,
+      longitude
+    };
+
+    save_config();
+
+    // Force a fresh reading for the new location.
+    outdoor_cache = {
+      data: null,
+      fetched_at: 0
+    };
+
+    return send_json(res, 200, {
+      ok: true,
+      location: config.outdoor_location
+    });
+  }
+
+  // ----------------------------------------------
+  // Outdoor conditions
+  // ----------------------------------------------
+
+  if (
+    req.method === "GET" &&
+    pathname === "/api/outdoor"
+  ) {
+    const data = await get_outdoor_conditions();
+    return send_json(res, 200, data);
+  }
+
+  // ----------------------------------------------
   // Devices
   // ----------------------------------------------
 
@@ -549,7 +818,9 @@ async function handle_api(req, res, url) {
         get_lookback_hours(),
 
       device_connect_delay_seconds:
-        config.device_connect_delay_seconds
+        config.device_connect_delay_seconds,
+
+      outdoor_location: config.outdoor_location
     });
   }
 

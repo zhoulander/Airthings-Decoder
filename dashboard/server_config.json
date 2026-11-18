@@ -1,6 +1,11 @@
 {
   "port": 3001,
   "history_interval_minutes": 60,
-  "history_hours": 3,
-  "device_connect_delay_seconds": 5
+  "device_connect_delay_seconds": 5,
+  "outdoor_location": {
+    "name": "Markham, York Region, Ontario, Canada",
+    "latitude": 43.8893083,
+    "longitude": -79.2834717
+  },
+  "history_hours": 3
 }
