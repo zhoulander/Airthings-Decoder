@@ -30,7 +30,7 @@ async def main():
         print(await mini.get_readings())
 
         # Three history blocks
-        await mini.collect_history(hours=3)
+        await mini.collect_history(hours=5000)
 
         print("Valid packet:", mini.is_valid_history_packet(bytes(205)))
         print("Short packet:", mini.is_valid_history_packet(bytes(100)))
@@ -56,10 +56,10 @@ async def main():
             voc_high=2000
         )
 
-        verified = await mini.write_config_and_verify(updated)
+   #     verified = await mini.write_config_and_verify(updated)
 
-        print("\nVerified configuration:")
-        print(verified)
+     #   print("\nVerified configuration:")
+    #    print(verified)
 
     finally:
         await mini.disconnect()

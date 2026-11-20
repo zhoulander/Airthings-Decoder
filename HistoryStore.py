@@ -21,6 +21,23 @@ class HistoryStore:
         """Return the current UTC timestamp."""
         return datetime.now(timezone.utc).isoformat()
 
+    @staticmethod
+    def _without_collection_time(value):
+        """Remove collection metadata for content comparisons."""
+        if isinstance(value, dict):
+            return {
+                key: HistoryStore._without_collection_time(item)
+                for key, item in value.items()
+                if key != "collected_at_utc"
+            }
+
+        if isinstance(value, list):
+            return [
+                HistoryStore._without_collection_time(item)
+                for item in value
+            ]
+
+        return value
 
     def merge_and_save_history(
         self,
@@ -94,20 +111,44 @@ class HistoryStore:
             for block in new_blocks
         )
 
-        for block in new_blocks:
+        # One collection timestamp for this entire retrieval.
+        collection_time = self.timestamp()
+
+        for incoming_block in new_blocks:
+
+            # Copy the block so we don't modify the caller's data.
+            block = dict(incoming_block)
+
+            block["collected_at_utc"] = collection_time
+
+            # Stamp every record in the block.
+            block["records"] = [
+                {
+                    **record,
+                    "collected_at_utc": collection_time
+                }
+                for record in incoming_block["records"]
+            ]
 
             block_key = (
                 f"{block['block_id']}:{block['block_timestamp']}"
             )
 
-            if block_key not in block_map:
+            existing_block = block_map.get(block_key)
+
+            if existing_block is None:
                 blocks_added += 1
-            elif block_map[block_key] == block:
+
+            elif (
+                self._without_collection_time(existing_block)
+                == self._without_collection_time(block)
+            ):
                 blocks_unchanged += 1
+
             else:
                 blocks_updated += 1
 
-            # Store the newest version of the block.
+            # Always store the newest version and collection time.
             block_map[block_key] = block
 
             for record in block["records"]:
@@ -116,14 +157,20 @@ class HistoryStore:
                     f"{record['block_timestamp']}:{record['index']}"
                 )
 
-                if record_key not in record_map:
+                existing_record = record_map.get(record_key)
+
+                if existing_record is None:
                     records_added += 1
-                elif record_map[record_key] == record:
+
+                elif (
+                    self._without_collection_time(existing_record)
+                    == self._without_collection_time(record)
+                ):
                     records_unchanged += 1
+
                 else:
                     records_updated += 1
 
-                # Store the newest version of the record.
                 record_map[record_key] = record
 
         blocks = sorted(
@@ -144,7 +191,7 @@ class HistoryStore:
             "retrieval": {
                 **retrieval,
 
-                "last_fetched_at_utc": self.timestamp(),
+                "last_fetched_at_utc": collection_time,
 
                 # This poll's merge results.
                 "blocks_added": blocks_added,

@@ -14,8 +14,7 @@ Old/
 devices.json
 
 # Collected Airthings data
-history/*.json
-history/*.tmp
+history/
 
 # Editor settings
 .DS_Store
