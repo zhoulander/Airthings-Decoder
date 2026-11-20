@@ -85,6 +85,17 @@ def decode_config(raw: bytes) -> WaveMiniConfig:
         response_trailer=raw[expected_size:],
     )
 
+def config_to_dict(config: WaveMiniConfig) -> dict:
+    """Convert decoded configuration into dashboard-friendly data."""
+
+    return {
+        "humidity_good_to_fair": config.humidity_good_to_fair,
+        "humidity_fair_to_poor": config.humidity_fair_to_poor,
+        "humidity_fair_to_good": config.humidity_fair_to_good,
+        "humidity_poor_to_fair": config.humidity_poor_to_fair,
+        "voc_low": config.voc_low,
+        "voc_high": config.voc_high,
+    }
 
 def humidity_bands(config):
     """Convert humidity transition points into readable bands."""

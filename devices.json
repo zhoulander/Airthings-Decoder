@@ -6,7 +6,16 @@
             "model_id": 2920,
             "mac": "C5D87590-60CE-0A72-F5C5-C6FE5CA1F85B",
             "name": "Wave Mini",
-            "enabled": true
+            "enabled": true,
+            "config": {
+                "humidity_good_to_fair": 60,
+                "humidity_fair_to_poor": 70,
+                "humidity_fair_to_good": 30,
+                "humidity_poor_to_fair": 25,
+                "voc_low": 275,
+                "voc_high": 2500
+            },
+            "config_updated": "2026-11-20T03:13:14.663095+00:00"
         },
         {
             "serial": "008654",
@@ -14,7 +23,20 @@
             "model_id": 2930,
             "mac": "124FB521-A83A-C0E8-A204-AB7093CCC90A",
             "name": "Wave Plus",
-            "enabled": true
+            "enabled": true,
+            "config": {
+                "humidity_good_to_fair": 60,
+                "humidity_fair_to_poor": 70,
+                "humidity_fair_to_good": 30,
+                "humidity_poor_to_fair": 25,
+                "radon_low": 110,
+                "radon_high": 275,
+                "voc_low": 250,
+                "voc_high": 2000,
+                "co2_low": 725,
+                "co2_high": 1000
+            },
+            "config_updated": "2026-11-20T03:13:40.057388+00:00"
         },
         {
             "serial": "013586",

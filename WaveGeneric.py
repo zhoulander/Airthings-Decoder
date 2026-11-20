@@ -544,17 +544,18 @@ class WaveGeneric:
             return verified
 
         finally:
-            if (
-                notify_started
-                and client is not None
-                and client.is_connected
-            ):
-                await client.stop_notify(
-                    self.ACP_CHARACTERISTIC_UUID
-                )
-
-            if connected_here:
-                await self.disconnect()
+            try:
+                if (
+                    notify_started
+                    and client is not None
+                    and client.is_connected
+                ):
+                    await client.stop_notify(
+                        self.ACP_CHARACTERISTIC_UUID
+                    )
+            finally:
+                if connected_here:
+                    await self.disconnect()
 
 
     # =======================================

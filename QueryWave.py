@@ -2,6 +2,9 @@
 import argparse
 import asyncio
 import json
+from WaveMiniConfig import config_to_dict as mini_config_to_dict
+from WavePlusConfig import config_to_dict as plus_config_to_dict
+from datetime import datetime, timezone
 from bleak import BleakScanner
 from pathlib import Path
 
@@ -77,6 +80,32 @@ def load_devices():
 
     return registry.get("devices", [])
 
+def save_device_config(serial, config_data):
+
+    with DEVICES_FILE.open("r") as f:
+        registry = json.load(f)
+
+    for device in registry.get("devices", []):
+
+        if str(device.get("serial")) == str(serial):
+
+            device["config"] = config_data
+            device["config_updated"] = (
+                datetime.now(timezone.utc).isoformat()
+            )
+
+            temp_file = DEVICES_FILE.with_suffix(".tmp")
+
+            with temp_file.open("w") as f:
+                json.dump(registry, f, indent=4)
+                f.write("\n")
+
+            temp_file.replace(DEVICES_FILE)
+
+            print(f"Saved configuration for device {serial}.")
+            return
+
+    raise ValueError(f"Device {serial} not found in devices.json")
 
 def select_devices(devices, serial=None, model=None):
 
@@ -150,6 +179,21 @@ async def query_device(device_info, args):
         print("\n========== LIVE READINGS ==========")
 
         await sensor.get_readings()
+
+        # ------------------------------------------
+        # Device configuration
+        # ------------------------------------------
+
+        print("\n========== DEVICE CONFIGURATION ==========")
+
+        config = await sensor.collect_config()
+
+        if model_class is WaveMini:
+            config_data = mini_config_to_dict(config)
+        else:
+            config_data = plus_config_to_dict(config)
+
+        save_device_config(serial, config_data)
 
         # ------------------------------------------
         # Collect history
