@@ -1,6 +1,9 @@
 import asyncio
 
 from WaveMini import WaveMini
+from WaveMiniConfig import update_config
+
+
 
 
 async def main():
@@ -39,6 +42,24 @@ async def main():
 
         # ACP poll
         await mini.collect_acp()
+
+        # Configuration
+        print("\nCollecting configuration...")
+        config = await mini.collect_config()
+        print("\nConfiguration object:")
+        print(config)
+
+
+        updated = update_config(
+            config,
+            voc_low=200,
+            voc_high=2000
+        )
+
+        verified = await mini.write_config_and_verify(updated)
+
+        print("\nVerified configuration:")
+        print(verified)
 
     finally:
         await mini.disconnect()

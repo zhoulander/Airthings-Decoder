@@ -3,7 +3,8 @@ import asyncio
 
 
 from WavePlus import WavePlus
-
+# Change only radon thresholds
+from WavePlusConfig import update_config
 
 async def main():
     plus = WavePlus(
@@ -31,6 +32,31 @@ async def main():
         # Retrieve three hours of history
         await plus.collect_history(hours=3)
 #        await plus.collect_history(full=True)
+
+
+
+        # Configuration
+        config = await plus.collect_config()
+        print("\nConfiguration object:")
+        print(config)
+
+
+        updated = update_config(
+            config,
+            radon_low=105,
+            radon_high=205
+        )
+
+        verified = await plus.write_config_and_verify(updated)
+
+        print("\nVerified configuration:")
+        print(verified)
+
+        # Write and read back to verify
+#        verified = await plus.write_config(updated)
+
+ #       print("\nVerified configuration:")
+ #       print(verified)
 
     finally:
         await plus.disconnect()

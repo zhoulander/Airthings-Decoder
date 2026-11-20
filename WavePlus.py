@@ -40,6 +40,13 @@ class WavePlus(WaveGeneric):
 
     METADATA_TIMEOUT = 60
 
+    # =======================================
+    # Config Comamnds
+    # =======================================
+    CONFIG_READ_COMMAND = bytes.fromhex("66 00")
+    CONFIG_RESPONSE_TIMEOUT = 5
+
+
     def handle_history_command(self, data):
         """
         Process Wave+ history command responses.
@@ -296,6 +303,130 @@ class WavePlus(WaveGeneric):
 
             "raw_hex": raw.hex(" ")
         }
+
+
+    async def collect_config(self, response_timeout=None):
+        """
+        Read and decode the Wave+ configuration.
+
+        Sends 66 00 through the ACP characteristic
+        and receives the configuration response.
+        """
+
+        from WavePlusConfig import decode_config, print_config
+
+        if response_timeout is None:
+            response_timeout = self.CONFIG_RESPONSE_TIMEOUT
+
+        connected_here = (
+            self.client is None or not self.client.is_connected
+        )
+
+        if connected_here:
+            await self.connect()
+
+        responses = []
+        response_event = asyncio.Event()
+
+        def notification_handler(sender, data):
+            raw = bytes(data)
+
+            print(
+                "Configuration response received:",
+                raw.hex(" ").upper(),
+                flush=True
+            )
+
+            if not raw.startswith(self.CONFIG_READ_COMMAND):
+                print("Ignoring unrelated ACP response.")
+                return
+
+            responses.append(raw)
+            response_event.set()
+
+        notify_started = False
+
+        try:
+            client = self.client
+
+            if client.services.get_characteristic(
+                self.ACP_CHARACTERISTIC_UUID
+            ) is None:
+                raise RuntimeError("ACP characteristic not found")
+
+            await client.start_notify(
+                self.ACP_CHARACTERISTIC_UUID,
+                notification_handler
+            )
+            notify_started = True
+
+            await asyncio.sleep(0.5)
+
+            print(
+                "Requesting Wave+ configuration:",
+                self.CONFIG_READ_COMMAND.hex(" "),
+                flush=True
+            )
+
+            await client.write_gatt_char(
+                self.ACP_CHARACTERISTIC_UUID,
+                self.CONFIG_READ_COMMAND,
+                response=False
+            )
+
+            await asyncio.wait_for(
+                response_event.wait(),
+                timeout=response_timeout
+            )
+
+        except asyncio.TimeoutError:
+            raise TimeoutError(
+                "Wave+ did not return a configuration response."
+            )
+
+        finally:
+            if (
+                notify_started
+                and self.client is not None
+                and self.client.is_connected
+            ):
+                await self.client.stop_notify(
+                    self.ACP_CHARACTERISTIC_UUID
+                )
+
+            if connected_here:
+                await self.disconnect()
+
+        raw = responses[-1]
+
+        config = decode_config(raw)
+
+        print("\n========== WAVEPLUS CONFIGURATION ==========")
+        print_config(config)
+
+        print("\nConfiguration read successful.")
+
+        return config
+
+
+
+ 
+    async def write_config_and_verify(self, config, response_timeout=None):
+        from WavePlusConfig import (
+            encode_config_write,
+            decode_config,
+            print_config
+        )
+
+        return await self._write_config_and_verify(
+            config,
+            encode_config_write,
+            decode_config,
+            print_config,
+            "Wave+",
+            response_timeout
+        )
+
 
     async def send_time(self):
         """

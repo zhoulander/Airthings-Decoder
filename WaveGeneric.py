@@ -384,6 +384,179 @@ class WaveGeneric:
         self.periph = None
         self.curr_val_char = None
 
+    
+    # =======================================
+    # Generic configuration writing
+    # =======================================
+
+    async def _write_config_and_verify(
+        self,
+        config,
+        encode_config_write,
+        decode_config,
+        print_config,
+        device_name,
+        response_timeout=None
+    ):
+        """
+        Shared configuration workflow for Airthings Wave devices.
+
+        1. Subscribe to ACP notifications.
+        2. Read current configuration.
+        3. Write updated configuration.
+        4. Receive automatic post-write configuration notification.
+        5. Explicitly read back and verify.
+        """
+
+        if response_timeout is None:
+            response_timeout = self.CONFIG_RESPONSE_TIMEOUT
+
+        connected_here = (
+            self.client is None or not self.client.is_connected
+        )
+
+        if connected_here:
+            await self.connect()
+
+        client = self.client
+        notify_started = False
+
+        responses = []
+        response_event = asyncio.Event()
+
+        def notification_handler(sender, data):
+            raw = bytes(data)
+
+            print(
+                "RAW ACP NOTIFICATION:",
+                raw.hex(" ").upper(),
+                flush=True
+            )
+
+            if raw.startswith(self.CONFIG_READ_COMMAND):
+                responses.append(raw)
+                response_event.set()
+            else:
+                print("Ignoring unrelated ACP response.")
+
+        try:
+            characteristic = client.services.get_characteristic(
+                self.ACP_CHARACTERISTIC_UUID
+            )
+
+            if characteristic is None:
+                raise RuntimeError("ACP characteristic not found")
+
+            # Subscribe once for the entire operation.
+            await client.start_notify(
+                self.ACP_CHARACTERISTIC_UUID,
+                notification_handler
+            )
+
+            notify_started = True
+            await asyncio.sleep(0.5)
+
+            # 1. Read current configuration.
+            print(f"Reading current {device_name} configuration...")
+
+            await client.write_gatt_char(
+                self.ACP_CHARACTERISTIC_UUID,
+                self.CONFIG_READ_COMMAND,
+                response=False
+            )
+
+            await asyncio.wait_for(
+                response_event.wait(),
+                timeout=response_timeout
+            )
+
+            initial_config = decode_config(responses[-1])
+
+            print("\nCurrent configuration:")
+            print_config(initial_config)
+
+            # 2. Prepare and send updated configuration.
+            command = encode_config_write(config)
+
+            # Clear before writing so an early notification
+            # cannot be accidentally discarded.
+            response_event.clear()
+            responses.clear()
+
+            print(
+                f"\nWriting {device_name} configuration:",
+                command.hex(" ").upper(),
+                flush=True
+            )
+
+            await client.write_gatt_char(
+                self.ACP_CHARACTERISTIC_UUID,
+                command,
+                response=False
+            )
+
+            print("Write command sent. Waiting for device response...")
+
+            # 3. Receive the automatic post-write notification.
+            try:
+                await asyncio.wait_for(
+                    response_event.wait(),
+                    timeout=response_timeout
+                )
+
+                post_write = decode_config(responses[-1])
+
+                print("\nPost-write configuration notification received:")
+                print_config(post_write)
+
+            except asyncio.TimeoutError:
+                print(
+                    "No automatic configuration notification received. "
+                    "Continuing to explicit readback."
+                )
+
+            # 4. Explicit readback.
+            response_event.clear()
+            responses.clear()
+
+            await asyncio.sleep(0.5)
+
+            print(f"\nRequesting explicit {device_name} readback...")
+
+            await client.write_gatt_char(
+                self.ACP_CHARACTERISTIC_UUID,
+                self.CONFIG_READ_COMMAND,
+                response=False
+            )
+
+            await asyncio.wait_for(
+                response_event.wait(),
+                timeout=response_timeout
+            )
+
+            verified = decode_config(responses[-1])
+
+            print(f"\n========== VERIFIED {device_name.upper()} CONFIGURATION ==========")
+            print_config(verified)
+
+            print("\nConfiguration readback successful.")
+
+            return verified
+
+        finally:
+            if (
+                notify_started
+                and client is not None
+                and client.is_connected
+            ):
+                await client.stop_notify(
+                    self.ACP_CHARACTERISTIC_UUID
+                )
+
+            if connected_here:
+                await self.disconnect()
+
+
     # =======================================
     # Generic history storage
     # =======================================
@@ -640,7 +813,7 @@ class WaveGeneric:
                 len(packets),
                 requested_blocks
             )
-            
+
             if notification_count >= requested_blocks:
                 history_complete.set()
 
@@ -684,7 +857,8 @@ class WaveGeneric:
             await client.write_gatt_char(
                 self.ACP_CHARACTERISTIC_UUID,
                 request,
-                response=True
+    #            response=True
+                response=False
             )
 
             if timeout is None:

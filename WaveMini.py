@@ -3,6 +3,7 @@
 """Airthings Wave Mini device implementation."""
 
 import struct
+import asyncio
 from datetime import datetime, timezone
 
 from WaveGeneric import WaveGeneric
@@ -43,6 +44,14 @@ class WaveMini(WaveGeneric):
     RECORD_OFFSET = 25
     RECORD_SIZE = 15
     RECORDS_PER_PACKET = 12
+
+
+    # =======================================
+    # Config Comamnds
+    # =======================================
+    CONFIG_READ_COMMAND = bytes.fromhex("66 00")
+    CONFIG_WRITE_COMMAND = bytes.fromhex("66 01")
+    CONFIG_RESPONSE_TIMEOUT = 5
 
 
     # =======================================
@@ -105,6 +114,145 @@ class WaveMini(WaveGeneric):
                 raw[26:28], "little"
             )
         }
+
+    
+    # =======================================
+    # Configuration
+    # =======================================
+
+    async def collect_config(self, response_timeout=None):
+        """
+        Read and decode the Wave Mini configuration.
+
+        Sends 66 00 through the ACP characteristic,
+        receives the configuration response, and decodes it.
+        """
+
+        from WaveMiniConfig import decode_config, print_config
+
+        if response_timeout is None:
+            response_timeout = self.CONFIG_RESPONSE_TIMEOUT
+
+        connected_here = (
+            self.client is None or not self.client.is_connected
+        )
+
+        if connected_here:
+            await self.connect()
+
+        responses = []
+        response_event = asyncio.Event()
+
+        def notification_handler(sender, data):
+            raw = bytes(data)
+
+
+            print(
+                "RAW ACP NOTIFICATION:",
+                raw.hex(" ").upper(),
+                flush=True
+            )
+
+
+            print(
+                "Configuration response received:",
+                raw.hex(" ").upper(),
+                flush=True
+            )
+
+            # Only accept the expected configuration response.
+            if not raw.startswith(self.CONFIG_READ_COMMAND):
+                print("Ignoring unrelated ACP response.")
+                return
+
+            responses.append(raw)
+            response_event.set()
+
+        notify_started = False
+
+        try:
+            client = self.client
+
+            characteristic = client.services.get_characteristic(
+                self.ACP_CHARACTERISTIC_UUID
+            )
+
+            if characteristic is None:
+                raise RuntimeError(
+                    "ACP characteristic not found"
+                )
+
+            await client.start_notify(
+                self.ACP_CHARACTERISTIC_UUID,
+                notification_handler
+            )
+
+            notify_started = True
+
+            await asyncio.sleep(0.5)
+
+            print(
+                "Requesting Wave Mini configuration:",
+                self.CONFIG_READ_COMMAND.hex(" "),
+                flush=True
+            )
+
+            await client.write_gatt_char(
+                self.ACP_CHARACTERISTIC_UUID,
+                self.CONFIG_READ_COMMAND,
+                response=True
+            )
+
+            await asyncio.wait_for(
+                response_event.wait(),
+                timeout=response_timeout
+            )
+
+        except asyncio.TimeoutError:
+            raise TimeoutError(
+                "Wave Mini did not return a configuration response."
+            )
+
+        finally:
+            if (
+                notify_started
+                and self.client is not None
+                and self.client.is_connected
+            ):
+                await self.client.stop_notify(
+                    self.ACP_CHARACTERISTIC_UUID
+                )
+
+            if connected_here:
+                await self.disconnect()
+
+        raw = responses[-1]
+
+        config = decode_config(raw)
+
+        print("\n========== WAVE MINI CONFIGURATION ==========")
+        print_config(config)
+
+        print("\nConfiguration read successful.")
+
+        return config
+
+    async def write_config_and_verify(self, config, response_timeout=None):
+        from WaveMiniConfig import (
+            encode_config_write,
+            decode_config,
+            print_config
+        )
+
+        return await self._write_config_and_verify(
+            config,
+            encode_config_write,
+            decode_config,
+            print_config,
+            "Wave Mini",
+            response_timeout
+        )
+
 
     def report_history_packet(
         self,
