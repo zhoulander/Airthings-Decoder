@@ -79,23 +79,36 @@ class WaveMini(WaveGeneric):
                 "temperature_c": round(temperature / 100 - 273.15, 2),
                 "pressure_hpa": pressure / 50.0,
                 "humidity_pct": round(humidity / 100, 2),
-                "voc": voc
+                "voc_ppb": voc
             }
+
+    @staticmethod
+    def decode_firmware_version(raw):
+        if raw == 0xFFFFFFFF:
+            return None
+
+        major = (raw >> 24) & 0xFF
+        minor = (raw >> 16) & 0xFF
+        patch = (raw >> 8) & 0xFF
+
+        if major == minor == patch == 0:
+            return None
+
+        return f"{major}.{minor}.{patch}"
 
     # =======================================
     # ACP Decoder
     # =======================================
 
     def decode_acp_response(self, raw):
-        """
-        Decode confirmed Wave Mini ACP response fields.
-        """
+        """Decode Wave Mini ACP response fields."""
 
-        # Validate command and minimum response length.
-        if len(raw) < 28:
+        raw = bytes(raw)
+
+        if len(raw) != 34:
             return {
                 "valid": False,
-                "error": "ACP response too short"
+                "error": f"Unexpected ACP response length: {len(raw)}"
             }
 
         if raw[0] != self.ACP_COMMAND[0]:
@@ -104,17 +117,29 @@ class WaveMini(WaveGeneric):
                 "error": "Unexpected ACP response command"
             }
 
+        values = struct.unpack("<2L4B2HL4HL", raw[2:])
+
+        ble_firmware_raw = values[1]
+        illuminance_lux = int.from_bytes(raw[22:24], "little")
+        battery_mv = values[11]
+
         return {
             "valid": True,
-            "illuminance_raw": raw[7],
+
+            "airthingschip": {
+                "ble": values[1],
+                "sub": values[8]
+            },
+
             "illuminance_lux": int.from_bytes(
                 raw[22:24], "little"
             ),
-            "battery_mv": int.from_bytes(
-                raw[26:28], "little"
-            )
-        }
 
+            "battery_mv": values[11],
+            "battery_voltage_v": values[11] / 1000.0,
+
+            "raw_hex": raw.hex(" ")
+        }
     
     # =======================================
     # Configuration
@@ -214,17 +239,18 @@ class WaveMini(WaveGeneric):
             )
 
         finally:
-            if (
-                notify_started
-                and self.client is not None
-                and self.client.is_connected
-            ):
-                await self.client.stop_notify(
-                    self.ACP_CHARACTERISTIC_UUID
-                )
-
-            if connected_here:
-                await self.disconnect()
+            try:
+                if (
+                    notify_started
+                    and self.client is not None
+                    and self.client.is_connected
+                ):
+                    await self.client.stop_notify(
+                        self.ACP_CHARACTERISTIC_UUID
+                    )
+            finally:
+                if connected_here:
+                    await self.disconnect()
 
         raw = responses[-1]
 
@@ -401,6 +427,16 @@ class WaveMini(WaveGeneric):
 
         for index in range(count):
 
+            timestamp = (
+                block_ts
+                + index * cls.SAMPLE_INTERVAL_SECONDS
+            )
+
+            sample_time = datetime.fromtimestamp(
+                timestamp,
+                timezone.utc
+            ).isoformat()
+
             pos = cls.RECORD_OFFSET + index * cls.RECORD_SIZE
 
             flag = data[pos]
@@ -426,6 +462,8 @@ class WaveMini(WaveGeneric):
                 "block_id": block_id,
                 "block_timestamp": block_ts,
                 "block_time_utc": block_time,
+                "timestamp": timestamp,
+                "timestamp_utc": sample_time,
                 "index": index,
                 "sample": index + 1,
                 "temperature_c": round(
@@ -436,7 +474,7 @@ class WaveMini(WaveGeneric):
                     rh_raw / 100,
                     2
                 ),
-                "voc": voc,
+                "voc_ppb": voc,
                 "flag": flag,
                 "pressure_hpa": pressure_raw / 50.0,
                 "unknown2": u2,

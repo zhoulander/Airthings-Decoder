@@ -809,7 +809,7 @@ details.outdoor-card[data-weather="storm-night"] {
         <div class="section-head"><div><h2>Compare readings</h2><p>Overlay historical measurements from multiple devices.</p></div></div>
         <div class="toolbar">
           <select id="compare-metric">
-            <option value="temperature_c">Temperature (°C)</option><option value="humidity_pct">Humidity (%)</option><option value="pressure_hpa">Pressure (hPa)</option><option value="co2_ppm">CO₂ (ppm)</option><option value="voc">VOC (device-native)</option><option value="radon_st">Radon short-term</option><option value="radon_lt">Radon long-term</option>
+            <option value="temperature_c">Temperature (°C)</option><option value="humidity_pct">Humidity (%)</option><option value="pressure_hpa">Pressure (hPa)</option><option value="co2_ppm">CO₂ (ppm)</option><option value="voc_ppb">VOC (device-native)</option><option value="radon_st">Radon short-term</option><option value="radon_lt">Radon long-term</option>
           </select>
           <select id="compare-range"><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option><option value="all">All history</option></select>
         </div>
@@ -871,7 +871,7 @@ const DASHBOARD_METRICS = [
   ["temperature_c","Temperature (°C)"],
   ["humidity_pct","Humidity (%)"],
   ["co2_ppm","CO₂ (ppm)"],
-  ["voc","VOC"],
+  ["voc_ppb","VOC"],
   ["pressure_hpa","Pressure (hPa)"],
   ["radon_st","Radon short-term"],
   ["radon_lt","Radon long-term"]
@@ -1154,7 +1154,7 @@ function device_card(device) {
     WaveMini: [
       ["Temperature", "temperature_c", "°C", 1, "🌡️"],
       ["Humidity", "humidity_pct", "%", 0, "💧"],
-      ["VOC", "voc", " ppb", 0, "🌫️"],
+      ["VOC", "voc_ppb", " ppb", 0, "🌫️"],
       ["Pressure", "pressure_hpa", " hPa", 0, "🎚️"],
       ["Illuminance", "illuminance_lux", " lux", 0, "☀️"],
       ["Battery", "battery", " V", 1, "🔋"]
@@ -1163,6 +1163,7 @@ function device_card(device) {
       ["Temperature", "temperature_c", "°C", 1, "🌡️"],
       ["Humidity", "humidity_pct", "%", 0, "💧"],
       ["CO₂", "co2_ppm", " ppm", 0, "☁️"],
+      ["VOC", "voc_ppb", " ppb", 0, "🌫️"],
       ["Pressure", "pressure_hpa", " hPa", 0, "🎚️"],
       ["Radon (ST)", "radon_st", "", 0, "☢️"],
       ["Radon (LT)", "radon_lt", "", 0, "☢️"],
@@ -1188,7 +1189,7 @@ function device_card(device) {
             ? Number(latest.battery_mv) / 1000
             : null;
         }
-      } else if (key === "voc") {
+      } else if (key === "voc_ppb") {
         value = latest.voc ?? latest.voc_ppb;
       } else {
         value = latest[key];
@@ -1281,8 +1282,8 @@ function load_dashboard_layout() {
         devices: enabled
       },
       {
-        id: "voc",
-        metric: "voc",
+        id: "voc_ppb",
+        metric: "voc_ppb",
         range: "24",
         devices: enabled
       }

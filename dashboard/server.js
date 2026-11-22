@@ -365,44 +365,67 @@ function flatten_history(document) {
   return records;
 }
 
-function record_timestamp(record) {
-  const value =
-    record.timestamp ??
-    record.block_timestamp ??
-    record.time;
-
+function parse_timestamp_value(value) {
   if (typeof value === "number" && Number.isFinite(value)) {
     return value;
   }
 
-  if (typeof value === "string") {
+  if (typeof value === "string" && value.trim()) {
+    // Support numeric Unix timestamps and ISO date strings.
+    const numeric = Number(value);
+
+    if (Number.isFinite(numeric)) {
+      return numeric;
+    }
+
     const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return parsed / 1000;
-  }
 
-  const utc =
-    record.timestamp_utc ??
-    record.block_time_utc ??
-    record.time_utc;
-
-  if (utc) {
-    const parsed = Date.parse(utc);
-    if (Number.isFinite(parsed)) return parsed / 1000;
+    if (Number.isFinite(parsed)) {
+      return parsed / 1000;
+    }
   }
 
   return null;
+}
+
+function record_timestamp(record) {
+  // Always prefer the individual sample timestamp.
+  // Do not fall back to block_timestamp: it represents the
+  // block, not necessarily the individual sample.
+  return (
+    parse_timestamp_value(record.timestamp) ??
+    parse_timestamp_value(record.timestamp_utc) ??
+    parse_timestamp_value(record.time) ??
+    parse_timestamp_value(record.time_utc)
+  );
 }
 
 function load_device_history(device) {
   const document = safe_read_json(history_file_for(device));
 
   return flatten_history(document)
-    .map(record => ({
-      ...record,
-      _timestamp: record_timestamp(record)
-    }))
-    .filter(record => record._timestamp !== null)
-    .sort((a, b) => a._timestamp - b._timestamp);
+    .map(record => {
+      const timestamp = record_timestamp(record);
+
+      if (timestamp === null) {
+        return null;
+      }
+
+      return {
+        ...record,
+
+        // Standardized timestamp fields for both models.
+        timestamp,
+        timestamp_utc: new Date(
+          timestamp * 1000
+        ).toISOString(),
+
+        // Retain for existing dashboard compatibility.
+        _timestamp: timestamp
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.timestamp - b.timestamp);
 }
 
 function load_device_acp(device) {
