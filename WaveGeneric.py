@@ -7,7 +7,6 @@ are implemented by individual model classes.
 """
 
 import asyncio
-import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
@@ -472,11 +471,6 @@ class WaveGeneric:
                 if connected_here:
                     await self.disconnect()
 
-    @property
-    def acp_file(self):
-        serial = self.actual_serial or self.SN
-        return self.HISTORY_DIR / f"{self.model_id}_{serial}_acp.json"
-
     def save_history(self, new_blocks, retrieval, storage_dir=None):
         if self.model_id is None:
             raise RuntimeError(
@@ -762,6 +756,7 @@ class WaveGeneric:
         """Preserve raw ACP responses unless a model overrides this."""
         return {}
 
+
     async def collect_acp(self, output_file=None, response_timeout=None):
         """
         Send the ACP command and save raw notification responses.
@@ -776,11 +771,6 @@ class WaveGeneric:
 
         if response_timeout is None:
             response_timeout = self.ACP_RESPONSE_TIMEOUT
-
-        if output_file is None:
-            output_file = self.acp_file
-
-        output_file = Path(output_file)
 
         connected_here = (
             self.client is None or not self.client.is_connected
@@ -872,14 +862,20 @@ class WaveGeneric:
             print("No ACP responses to save.")
             return []
 
-        output_file.parent.mkdir(parents=True, exist_ok=True)
+        if self.model_id is None:
+            raise RuntimeError("Device model ID is not available.")
 
-        with output_file.open("a") as file:
-            for record in responses:
-                file.write(json.dumps(record) + "\n")
+        store = HistoryStore(
+            model_id=self.model_id,
+            serial=self.actual_serial or self.SN,
+            storage_dir=self.HISTORY_DIR,
+        )
 
-        print("========== ACP SUMMARY ==========")
-        print(f"Responses: {len(responses)}")
-        print(f"Saved to: {output_file}")
+        saved_path = store.append_acp_responses(
+            responses,
+            output_file=output_file,
+        )
+
+        print(f"Saved to: {saved_path}")
 
         return responses
