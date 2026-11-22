@@ -79,7 +79,7 @@ class WaveMini(WaveGeneric):
                 "temperature_c": round(temperature / 100 - 273.15, 2),
                 "pressure_hpa": pressure / 50.0,
                 "humidity_pct": round(humidity / 100, 2),
-                "voc": voc
+                "voc_ppb": voc
             }
 
     # =======================================
@@ -214,17 +214,18 @@ class WaveMini(WaveGeneric):
             )
 
         finally:
-            if (
-                notify_started
-                and self.client is not None
-                and self.client.is_connected
-            ):
-                await self.client.stop_notify(
-                    self.ACP_CHARACTERISTIC_UUID
-                )
-
-            if connected_here:
-                await self.disconnect()
+            try:
+                if (
+                    notify_started
+                    and self.client is not None
+                    and self.client.is_connected
+                ):
+                    await self.client.stop_notify(
+                        self.ACP_CHARACTERISTIC_UUID
+                    )
+            finally:
+                if connected_here:
+                    await self.disconnect()
 
         raw = responses[-1]
 
@@ -401,6 +402,16 @@ class WaveMini(WaveGeneric):
 
         for index in range(count):
 
+            timestamp = (
+                block_ts
+                + index * cls.SAMPLE_INTERVAL_SECONDS
+            )
+
+            sample_time = datetime.fromtimestamp(
+                timestamp,
+                timezone.utc
+            ).isoformat()
+
             pos = cls.RECORD_OFFSET + index * cls.RECORD_SIZE
 
             flag = data[pos]
@@ -426,6 +437,8 @@ class WaveMini(WaveGeneric):
                 "block_id": block_id,
                 "block_timestamp": block_ts,
                 "block_time_utc": block_time,
+                "timestamp": timestamp,
+                "timestamp_utc": sample_time,
                 "index": index,
                 "sample": index + 1,
                 "temperature_c": round(
@@ -436,7 +449,7 @@ class WaveMini(WaveGeneric):
                     rh_raw / 100,
                     2
                 ),
-                "voc": voc,
+                "voc_ppb": voc,
                 "flag": flag,
                 "pressure_hpa": pressure_raw / 50.0,
                 "unknown2": u2,

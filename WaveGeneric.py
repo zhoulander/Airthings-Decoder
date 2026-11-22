@@ -887,20 +887,20 @@ class WaveGeneric:
             await asyncio.sleep(0.5)
 
         finally:
-            if self.client is not None and self.client.is_connected:
+            try:
+                if self.client is not None and self.client.is_connected:
+                    if history_notify_started:
+                        await self.client.stop_notify(
+                            self.HISTORY_DATA_CHARACTERISTIC_UUID
+                        )
 
-                if history_notify_started:
-                    await self.client.stop_notify(
-                        self.HISTORY_DATA_CHARACTERISTIC_UUID
-                    )
-
-                if command_notify_started:
-                    await self.client.stop_notify(
-                        self.ACP_CHARACTERISTIC_UUID
-                    )
-
-            if connected_here:
-                await self.disconnect()
+                    if command_notify_started:
+                        await self.client.stop_notify(
+                            self.ACP_CHARACTERISTIC_UUID
+                        )
+            finally:
+                if connected_here:
+                    await self.disconnect()
 
         return {
             "requested_blocks": requested_blocks,
@@ -1045,17 +1045,18 @@ class WaveGeneric:
                 print("WARNING: No ACP response received.")
 
         finally:
-            if (
-                notify_started
-                and self.client is not None
-                and self.client.is_connected
-            ):
-                await self.client.stop_notify(
-                    self.ACP_CHARACTERISTIC_UUID
-                )
-
-            if connected_here:
-                await self.disconnect()
+            try:
+                if (
+                    notify_started
+                    and self.client is not None
+                    and self.client.is_connected
+                ):
+                    await self.client.stop_notify(
+                        self.ACP_CHARACTERISTIC_UUID
+                    )
+            finally:
+                if connected_here:
+                    await self.disconnect()
 
         if not responses:
             print("No ACP responses to save.")

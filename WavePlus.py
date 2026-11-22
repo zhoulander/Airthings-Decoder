@@ -385,18 +385,19 @@ class WavePlus(WaveGeneric):
             )
 
         finally:
-            if (
-                notify_started
-                and self.client is not None
-                and self.client.is_connected
-            ):
-                await self.client.stop_notify(
-                    self.ACP_CHARACTERISTIC_UUID
-                )
-
-            if connected_here:
-                await self.disconnect()
-
+            try:
+                if (
+                    notify_started
+                    and self.client is not None
+                    and self.client.is_connected
+                ):
+                    await self.client.stop_notify(
+                        self.ACP_CHARACTERISTIC_UUID
+                    )
+            finally:
+                if connected_here:
+                    await self.disconnect()
+                    
         raw = responses[-1]
 
         config = decode_config(raw)
