@@ -2,19 +2,16 @@
 #!/usr/bin/env python3
 """Airthings Wave Mini device implementation."""
 
-import struct
 import asyncio
+import struct
 from datetime import datetime, timezone
 
 from WaveGeneric import WaveGeneric
-from HistoryStore import HistoryStore
+
 
 class WaveMini(WaveGeneric):
 
-    # =======================================
     # Device characteristics
-    # =======================================
-
     MODEL_NAME = "Wave Mini"
     MODEL_ID = 2920
 
@@ -22,44 +19,27 @@ class WaveMini(WaveGeneric):
     ACP_CHARACTERISTIC_UUID = "b42e3ef4-ade7-11e4-89d3-123b93f75cba"
     HISTORY_DATA_CHARACTERISTIC_UUID = "b42e41c4-ade7-11e4-89d3-123b93f75cba"
 
-    HISTORY_PACKET_LENGTH = 205
-    MAX_HISTORY_RECORDS = 12
-
-    # =======================================
     # History protocol
-    # =======================================
-
     MODE = 2
-    HOURS = 168 #  Protocol field. Purpose not fully understood for mini
+    HOURS = 168  # Protocol field; purpose not fully understood for Mini.
 
     ROUTINE_PACKETS = 3
-    # Request up to 5000 packets (~208 days).
-    # Packets beyond available history are returned as empty notifications.
-    FULL_PACKETS = 5000 
+    FULL_PACKETS = 5000  # Up to ~208 days; excess packets return empty notifications.
 
+    HISTORY_PACKET_LENGTH = 205
+    MAX_HISTORY_RECORDS = 12
     RECORDS_PER_PACKET = 12
     PACKET_DURATION_MINUTES = 60
     SAMPLE_INTERVAL_SECONDS = 300
-    
     RECORD_OFFSET = 25
     RECORD_SIZE = 15
-    RECORDS_PER_PACKET = 12
 
-
-    # =======================================
-    # Config Comamnds
-    # =======================================
+    # Configuration commands
     CONFIG_READ_COMMAND = bytes.fromhex("66 00")
     CONFIG_WRITE_COMMAND = bytes.fromhex("66 01")
     CONFIG_RESPONSE_TIMEOUT = 5
 
-
-    # =======================================
-    # Sensor definitions
-    # =======================================
-
     class Sensors(WaveGeneric.Sensors):
-
         CHARACTERISTIC_UUID = "b42e3b98-ade7-11e4-89d3-123b93f75cba"
         DATA_FORMAT = "<HHHHHHLL"
 
@@ -72,14 +52,14 @@ class WaveMini(WaveGeneric):
                 voc,
                 unused02,
                 unused03,
-                unused04
+                unused04,
             ) = struct.unpack(self.DATA_FORMAT, raw_data)
 
             return {
                 "temperature_c": round(temperature / 100 - 273.15, 2),
                 "pressure_hpa": pressure / 50.0,
                 "humidity_pct": round(humidity / 100, 2),
-                "voc_ppb": voc
+                "voc_ppb": voc,
             }
 
     @staticmethod
@@ -96,10 +76,7 @@ class WaveMini(WaveGeneric):
 
         return f"{major}.{minor}.{patch}"
 
-    # =======================================
-    # ACP Decoder
-    # =======================================
-
+    # ACP decoder
     def decode_acp_response(self, raw):
         """Decode Wave Mini ACP response fields."""
 
@@ -108,49 +85,38 @@ class WaveMini(WaveGeneric):
         if len(raw) != 34:
             return {
                 "valid": False,
-                "error": f"Unexpected ACP response length: {len(raw)}"
+                "error": f"Unexpected ACP response length: {len(raw)}",
             }
 
         if raw[0] != self.ACP_COMMAND[0]:
             return {
                 "valid": False,
-                "error": "Unexpected ACP response command"
+                "error": "Unexpected ACP response command",
             }
 
         values = struct.unpack("<2L4B2HL4HL", raw[2:])
-
-        ble_firmware_raw = values[1]
         illuminance_lux = int.from_bytes(raw[22:24], "little")
         battery_mv = values[11]
 
         return {
             "valid": True,
-
             "airthingschip": {
                 "ble": values[1],
-                "sub": values[8]
+                "sub": values[8],
             },
-
-            "illuminance_lux": int.from_bytes(
-                raw[22:24], "little"
-            ),
-
-            "battery_mv": values[11],
-            "battery_voltage_v": values[11] / 1000.0,
-
-            "raw_hex": raw.hex(" ")
+            "illuminance_lux": illuminance_lux,
+            "battery_mv": battery_mv,
+            "battery_voltage_v": battery_mv / 1000.0,
+            "raw_hex": raw.hex(" "),
         }
-    
-    # =======================================
-    # Configuration
-    # =======================================
 
+    # Configuration
     async def collect_config(self, response_timeout=None):
         """
         Read and decode the Wave Mini configuration.
 
-        Sends 66 00 through the ACP characteristic,
-        receives the configuration response, and decodes it.
+        Sends 66 00 through the ACP characteristic and decodes
+        the configuration response.
         """
 
         from WaveMiniConfig import decode_config, print_config
@@ -171,24 +137,15 @@ class WaveMini(WaveGeneric):
         def notification_handler(sender, data):
             raw = bytes(data)
 
-
-            print(
-                "RAW ACP NOTIFICATION:",
-                raw.hex(" ").upper(),
-                flush=True
-            )
-
+            if not raw.startswith(self.CONFIG_READ_COMMAND):
+                print("Ignoring unrelated ACP response.")
+                return
 
             print(
                 "Configuration response received:",
                 raw.hex(" ").upper(),
-                flush=True
+                flush=True,
             )
-
-            # Only accept the expected configuration response.
-            if not raw.startswith(self.CONFIG_READ_COMMAND):
-                print("Ignoring unrelated ACP response.")
-                return
 
             responses.append(raw)
             response_event.set()
@@ -197,21 +154,17 @@ class WaveMini(WaveGeneric):
 
         try:
             client = self.client
-
             characteristic = client.services.get_characteristic(
                 self.ACP_CHARACTERISTIC_UUID
             )
 
             if characteristic is None:
-                raise RuntimeError(
-                    "ACP characteristic not found"
-                )
+                raise RuntimeError("ACP characteristic not found")
 
             await client.start_notify(
                 self.ACP_CHARACTERISTIC_UUID,
-                notification_handler
+                notification_handler,
             )
-
             notify_started = True
 
             await asyncio.sleep(0.5)
@@ -219,18 +172,18 @@ class WaveMini(WaveGeneric):
             print(
                 "Requesting Wave Mini configuration:",
                 self.CONFIG_READ_COMMAND.hex(" "),
-                flush=True
+                flush=True,
             )
 
             await client.write_gatt_char(
                 self.ACP_CHARACTERISTIC_UUID,
                 self.CONFIG_READ_COMMAND,
-                response=True
+                response=True,
             )
 
             await asyncio.wait_for(
                 response_event.wait(),
-                timeout=response_timeout
+                timeout=response_timeout,
             )
 
         except asyncio.TimeoutError:
@@ -252,13 +205,10 @@ class WaveMini(WaveGeneric):
                 if connected_here:
                     await self.disconnect()
 
-        raw = responses[-1]
-
-        config = decode_config(raw)
+        config = decode_config(responses[-1])
 
         print("\n========== WAVE MINI CONFIGURATION ==========")
         print_config(config)
-
         print("\nConfiguration read successful.")
 
         return config
@@ -267,7 +217,7 @@ class WaveMini(WaveGeneric):
         from WaveMiniConfig import (
             encode_config_write,
             decode_config,
-            print_config
+            print_config,
         )
 
         return await self._write_config_and_verify(
@@ -276,30 +226,20 @@ class WaveMini(WaveGeneric):
             decode_config,
             print_config,
             "Wave Mini",
-            response_timeout
+            response_timeout,
         )
 
-
-    def report_history_packet(
-        self,
-        packet,
-        received,
-        requested
-    ):
+    # History request and response
+    def report_history_packet(self, packet, received, requested):
         """Report a received Wave Mini history block."""
 
         packet = bytes(packet)
 
         print(
             f"Received block {packet[0]:02x} "
-            f"({packet[3]} records) "
-            f"[{received}/{requested}]",
-            flush=True
+            f"({packet[3]} records) [{received}/{requested}]",
+            flush=True,
         )
-
-    # =======================================
-    # History request builder
-    # =======================================
 
     def build_history_request(self, requested_blocks):
         """Build the Wave Mini history request."""
@@ -310,7 +250,7 @@ class WaveMini(WaveGeneric):
             self.MODE,
             requested_blocks - 1,
             self.HOURS,
-            0
+            0,
         )
 
     def handle_history_command(self, data):
@@ -321,7 +261,7 @@ class WaveMini(WaveGeneric):
         if len(data) < 4:
             return {
                 "status": "unknown",
-                "raw": data.hex(" ")
+                "raw": data.hex(" "),
             }
 
         command = data[0]
@@ -332,7 +272,7 @@ class WaveMini(WaveGeneric):
             return {
                 "status": "success",
                 "reported_packets": reported_packets,
-                "raw": data.hex(" ")
+                "raw": data.hex(" "),
             }
 
         if command == 0x01:
@@ -340,12 +280,12 @@ class WaveMini(WaveGeneric):
                 "status": "error",
                 "status_code": status,
                 "reported_packets": reported_packets,
-                "raw": data.hex(" ")
+                "raw": data.hex(" "),
             }
 
         return {
             "status": "unknown",
-            "raw": data.hex(" ")
+            "raw": data.hex(" "),
         }
 
     def is_history_complete_response(self, data, requested_blocks):
@@ -364,15 +304,11 @@ class WaveMini(WaveGeneric):
             return False
 
         response_count = int.from_bytes(data[-2:], "big")
-
         return 0 <= response_count <= requested_blocks
 
+    # History packet validation
     def get_history_packet_identity(self, packet):
-        """
-        Identify a Wave Mini history block by its ID and timestamp.
-
-        Block IDs can wrap, so the timestamp is also required.
-        """
+        """Identify a history block by ID and timestamp."""
 
         packet = bytes(packet)
 
@@ -380,28 +316,19 @@ class WaveMini(WaveGeneric):
             return packet
 
         block_id = packet[0]
-        block_timestamp = struct.unpack_from("<I", packet,4)[0]
+        block_timestamp = struct.unpack_from("<I", packet, 4)[0]
 
-        return (block_id, block_timestamp)
+        return block_id, block_timestamp
 
     def is_valid_history_packet(self, packet):
-        """
-        Validate a Wave Mini history packet.
-        """
+        """Validate a Wave Mini history packet."""
+
         if len(packet) != self.HISTORY_PACKET_LENGTH:
             return False
 
-        record_count = packet[3]
+        return packet[3] <= self.MAX_HISTORY_RECORDS
 
-        if record_count > self.MAX_HISTORY_RECORDS:
-            return False
-
-        return True
-
-    # =======================================
     # History decoder
-    # =======================================
-
     @classmethod
     def decode_history_block(cls, data):
         """Decode one 205-byte Wave Mini history packet."""
@@ -409,53 +336,38 @@ class WaveMini(WaveGeneric):
         data = bytes(data)
 
         if len(data) != cls.HISTORY_PACKET_LENGTH:
-            raise ValueError(
-                f"Unexpected packet length: {len(data)}"
-            )
+            raise ValueError(f"Unexpected packet length: {len(data)}")
 
         block_id = data[0]
         count = min(data[3], cls.RECORDS_PER_PACKET)
-
         block_ts = struct.unpack_from("<I", data, 4)[0]
 
         block_time = datetime.fromtimestamp(
             block_ts,
-            timezone.utc
+            timezone.utc,
         ).isoformat()
 
         records = []
 
         for index in range(count):
-
-            timestamp = (
-                block_ts
-                + index * cls.SAMPLE_INTERVAL_SECONDS
-            )
+            timestamp = block_ts + index * cls.SAMPLE_INTERVAL_SECONDS
 
             sample_time = datetime.fromtimestamp(
                 timestamp,
-                timezone.utc
+                timezone.utc,
             ).isoformat()
 
             pos = cls.RECORD_OFFSET + index * cls.RECORD_SIZE
-
             flag = data[pos]
 
             temp_raw, pressure_raw, rh_raw, voc, u2 = struct.unpack_from(
                 "<HHHHH",
                 data,
-                pos + 1
+                pos + 1,
             )
 
-            counter = struct.unpack_from(
-                "<I",
-                data,
-                pos + 11
-            )[0]
-
-            raw = data[
-                pos:pos + cls.RECORD_SIZE
-            ].hex(" ")
+            counter = struct.unpack_from("<I", data, pos + 11)[0]
+            raw = data[pos:pos + cls.RECORD_SIZE].hex(" ")
 
             records.append({
                 "id": raw.replace(" ", ""),
@@ -466,20 +378,14 @@ class WaveMini(WaveGeneric):
                 "timestamp_utc": sample_time,
                 "index": index,
                 "sample": index + 1,
-                "temperature_c": round(
-                    temp_raw / 100 - 273.15,
-                    2
-                ),
-                "humidity_pct": round(
-                    rh_raw / 100,
-                    2
-                ),
+                "temperature_c": round(temp_raw / 100 - 273.15, 2),
+                "humidity_pct": round(rh_raw / 100, 2),
                 "voc_ppb": voc,
                 "flag": flag,
                 "pressure_hpa": pressure_raw / 50.0,
                 "unknown2": u2,
                 "counter": counter,
-                "raw_hex": raw
+                "raw_hex": raw,
             })
 
         return {
@@ -490,24 +396,12 @@ class WaveMini(WaveGeneric):
             "record_count": count,
             "header_status": data[24],
             "raw_hex": data.hex(" "),
-            "records": records
+            "records": records,
         }
 
-
-    # =======================================
-    # Mini history collection
-    # =======================================
-
-    async def collect_history(
-        self,
-        hours=1,
-        full=False,
-        timeout=None,
-        history_file=None
-    ):
-        """
-        Collect requested or full Wave Mini history.
-        """
+    # History collection
+    async def collect_history(self, hours=1, full=False, timeout=None):
+        """Collect and store Wave Mini history."""
 
         if full:
             requested_packets = self.FULL_PACKETS
@@ -520,24 +414,18 @@ class WaveMini(WaveGeneric):
 
         transfer = await super().collect_history(
             requested_blocks=requested_packets,
-            timeout=timeout
+            timeout=timeout,
         )
 
-        # Device confirmation also means the requested transfer is complete,
-        # even when fewer packets were available than requested.
         transfer["complete"] = (
-            transfer["complete"]
-            or transfer["device_confirmed"]
+            transfer["complete"] or transfer["device_confirmed"]
         )
 
         blocks = [
             self.decode_history_block(packet)
             for packet in transfer["packets"]
         ]
-
-        blocks.sort(
-            key=lambda block: block["block_timestamp"]
-        )
+        blocks.sort(key=lambda block: block["block_timestamp"])
 
         command_responses = [
             response.hex(" ")
@@ -550,37 +438,26 @@ class WaveMini(WaveGeneric):
             "protocol_hours_field": self.HOURS,
             "requested_blocks_per_poll": requested_packets,
             "last_poll_received_blocks": len(blocks),
-            "command_responses": command_responses
+            "command_responses": command_responses,
         }
 
         result = self.save_history(
             new_blocks=blocks,
             retrieval=retrieval,
-            storage_dir=self.HISTORY_DIR
+            storage_dir=self.HISTORY_DIR,
         )
 
         print("========== MINI HISTORY SUMMARY ==========")
-
-        print(
-            f"Requested history: {hours} hours "
-            f"({requested_packets} packets)"
-        )
-
+        print(f"Requested history: {hours} hours ({requested_packets} packets)")
         print(
             f"Blocks received this poll: "
             f"{transfer['received_blocks']}/{requested_packets}"
         )
-
-        print(
-            f"Total unique blocks stored: "
-            f"{result['retrieval']['total_blocks']}"
-        )
-
-        print(
-            f"Total unique readings stored: "
-            f"{result['retrieval']['total_records']}"
-        )
-
+        print(f"Total unique blocks stored: {result['retrieval']['total_blocks']}")
+        print(f"Total unique readings stored: {result['retrieval']['total_records']}")
         print(f"Complete: {transfer['complete']}")
-        print(f"Saved: {self.HISTORY_DIR / f'{self.model_id}_{self.actual_serial or self.SN}.json'}")
+        print(
+            f"Saved: {self.HISTORY_DIR / f'{self.model_id}_{self.actual_serial or self.SN}.json'}"
+        )
+
         return result

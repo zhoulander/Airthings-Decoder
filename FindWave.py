@@ -9,36 +9,23 @@ from WaveMini import WaveMini
 from WavePlus import WavePlus
 
 
-# --------------------------------------------------
-# Configuration
-# --------------------------------------------------
+PROJECT_DIR = Path(__file__).resolve().parent
+DEVICES_FILE = PROJECT_DIR / "devices.json"
 
 AIRTHINGS_COMPANY_ID = 0x0334
-
-DEVICES_FILE = Path("devices.json")
 SCAN_TIMEOUT = 60
 CONNECT_TIMEOUT = 15
-
 VERIFY_CONNECTION = False
 
-MODEL_CLASSES = [
-    WaveMini,
-    WavePlus,
-]
+MODEL_CLASSES = (WaveMini, WavePlus)
 
-
-
-
-# --------------------------------------------------
-# Device registry
-# --------------------------------------------------
 
 def load_registry():
     if not DEVICES_FILE.exists():
         return {"devices": []}
 
-    with DEVICES_FILE.open("r") as f:
-        return json.load(f)
+    with DEVICES_FILE.open("r") as file:
+        return json.load(file)
 
 
 def save_device(device_info):
@@ -54,32 +41,25 @@ def save_device(device_info):
     )
 
     if existing:
-        # Update hardware metadata without overwriting user settings.
-        existing["model"] = device_info["model"]
-        existing["model_id"] = device_info["model_id"]
-        existing["mac"] = device_info["mac"]
+        existing.update({
+            "model": device_info["model"],
+            "model_id": device_info["model_id"],
+            "mac": device_info["mac"],
+        })
 
-        # Only assign a default name if one doesn't exist.
         if not existing.get("name"):
             existing["name"] = device_info["name"]
 
         print(f"Updated existing device: {device_info['serial']}")
-
     else:
         devices.append(device_info)
         print(f"Added new device: {device_info['serial']}")
 
-    with DEVICES_FILE.open("w") as f:
-        json.dump(registry, f, indent=4)
+    with DEVICES_FILE.open("w") as file:
+        json.dump(registry, file, indent=4)
+        file.write("\n")
 
     print(f"Registry saved: {DEVICES_FILE}")
-
-# --------------------------------------------------
-# Advertisement decoding
-# --------------------------------------------------
-
-def is_airthings(advertisement):
-    return AIRTHINGS_COMPANY_ID in advertisement.manufacturer_data
 
 
 def get_serial(advertisement):
@@ -88,23 +68,15 @@ def get_serial(advertisement):
     if data is None or len(data) < 4:
         return None
 
-    # First four bytes contain model ID + serial.
-    # The serial is the final six decimal digits.
     combined_id = int.from_bytes(data[:4], byteorder="little")
-
     return f"{combined_id % 1_000_000:06d}"
 
-
-# --------------------------------------------------
-# Model identification
-# --------------------------------------------------
 
 def identify_model_from_name(device):
     name = (device.name or "").lower()
 
     if "wave mini" in name:
         return WaveMini
-
     if "wave+" in name:
         return WavePlus
 
@@ -119,48 +91,37 @@ async def identify_model(client):
     }
 
     for model_class in MODEL_CLASSES:
-        sensor_uuid = model_class.Sensors.CHARACTERISTIC_UUID.lower()
-
-        if sensor_uuid in available_uuids:
+        if model_class.Sensors.CHARACTERISTIC_UUID.lower() in available_uuids:
             return model_class
 
     return None
 
 
-# --------------------------------------------------
-# Device discovery
-# --------------------------------------------------
-
 async def identify_device(device, advertisement):
-
     serial = get_serial(advertisement)
-
     if serial is None:
         return
 
-    print()
-    print("=" * 50)
+    print(f"\n{'=' * 50}")
     print("AIRTHINGS DEVICE DETECTED")
-    print("=" * 50)
+    print(f"{'=' * 50}")
     print(f"Serial:  {serial}")
     print(f"Address: {device.address}")
     print(f"Name:    {device.name}")
     print(f"RSSI:    {advertisement.rssi} dBm")
 
     model_class = identify_model_from_name(device)
-
     if model_class is None:
         print("Could not identify model from advertisement.")
         return
 
-    print(f"Model:    {model_class.MODEL_NAME}")
+    print(f"Model:   {model_class.MODEL_NAME}")
     print(f"Model ID: {model_class.MODEL_ID}")
 
     if VERIFY_CONNECTION:
         try:
             async with BleakClient(device, timeout=CONNECT_TIMEOUT) as client:
                 print("Connected. Verifying model...")
-
                 verified_model = await identify_model(client)
 
                 if verified_model != model_class:
@@ -169,57 +130,45 @@ async def identify_device(device, advertisement):
 
                 print("Model verified.")
 
-        except Exception as e:
-            print(f"Verification failed: {type(e).__name__}: {repr(e)}")
+        except Exception as error:
+            print(f"Verification failed: {type(error).__name__}: {error}")
             return
 
-    device_info = {
+    save_device({
         "serial": serial,
         "model": model_class.__name__,
         "model_id": model_class.MODEL_ID,
         "mac": device.address,
         "name": model_class.MODEL_NAME,
-    }
+    })
 
-    save_device(device_info)
-
-# --------------------------------------------------
-# Main scanner
-# --------------------------------------------------
 
 async def main():
-
     print("Scanning for Airthings devices...")
     print(f"Scan duration: {SCAN_TIMEOUT} seconds")
 
-    devices = await BleakScanner.discover(
+    discovered = await BleakScanner.discover(
         timeout=SCAN_TIMEOUT,
         return_adv=True,
     )
 
-    found = False
     processed = set()
 
-    for address, (device, advertisement) in devices.items():
-
-        if not is_airthings(advertisement):
+    for device, advertisement in discovered.values():
+        if AIRTHINGS_COMPANY_ID not in advertisement.manufacturer_data:
             continue
 
         serial = get_serial(advertisement)
-
         if serial is None or serial in processed:
             continue
 
         processed.add(serial)
-        found = True
-
         await identify_device(device, advertisement)
 
-    if not found:
+    if not processed:
         print("No Airthings devices found.")
 
-    print()
-    print("Discovery complete.")
+    print("\nDiscovery complete.")
 
 
 if __name__ == "__main__":

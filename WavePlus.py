@@ -1,6 +1,6 @@
 
 #!/usr/bin/env python3
-"""Airthings Wave+ device implementation."""
+"""Airthings Wave Plus device implementation."""
 
 import asyncio
 import struct
@@ -11,28 +11,19 @@ from WaveGeneric import WaveGeneric
 
 class WavePlus(WaveGeneric):
 
-    # =======================================
     # Device characteristics
-    # =======================================
-
     MODEL_NAME = "Wave Plus"
     MODEL_ID = 2930
 
-    #SERVICE_UUID = "b42e2910-ade7-11e4-89d3-123b93f75cba"
     SERVICE_UUID = "b42e1c08-ade7-11e4-89d3-123b93f75cba"
     ACP_CHARACTERISTIC_UUID = "b42e2d06-ade7-11e4-89d3-123b93f75cba"
     HISTORY_DATA_CHARACTERISTIC_UUID = "b42e2fc2-ade7-11e4-89d3-123b93f75cba"
 
-    # =======================================
     # History protocol
-    # =======================================
-
     MODE = 2
-
     DEFAULT_HOURS = 3
 
     HISTORY_PACKET_LENGTH = 230
-
     RECORDS_PER_PACKET = 12
     PACKET_DURATION_MINUTES = 60
     SAMPLE_INTERVAL_SECONDS = 300
@@ -41,50 +32,9 @@ class WavePlus(WaveGeneric):
     METADATA_RETRIES = 1
     METADATA_RETRY_DELAY = 2
 
-    # =======================================
-    # Config Comamnds
-    # =======================================
+    # Configuration commands
     CONFIG_READ_COMMAND = bytes.fromhex("66 00")
     CONFIG_RESPONSE_TIMEOUT = 5
-
-
-    def handle_history_command(self, data):
-        """
-        Process Wave+ history command responses.
-        """
-
-        data = bytes(data)
-
-        if len(data) != 6:
-            return {
-                "status": "unknown",
-                "raw": data.hex(" ")
-            }
-
-        command = data[0]
-        status = data[1]
-        value = struct.unpack("<I", data[2:6])[0]
-
-        if command == 0x01 and status == 0x00:
-            self.reported_packets = value
-            return {
-                "status": "success",
-                "reported_packets": value,
-                "raw": data.hex(" ")
-            }
-
-        return {
-            "status": "error",
-            "command": command,
-            "status_code": status,
-            "value": value,
-            "raw": data.hex(" ")
-        }
-
-    # =======================================
-    # Sensor definitions
-    # =======================================
-
 
     class Sensors(WaveGeneric.Sensors):
         CHARACTERISTIC_UUID = "b42e2a68-ade7-11e4-89d3-123b93f75cba"
@@ -103,12 +53,12 @@ class WavePlus(WaveGeneric):
                 co2,
                 voc,
                 mode,
-                x3
+                x3,
             ) = struct.unpack_from(self.DATA_FORMAT, raw_data)
 
             if version != 1:
                 raise ValueError(
-                    f"Unsupported Wave+ sensor version: {version}"
+                    f"Unsupported WavePlus sensor version: {version}"
                 )
 
             return {
@@ -122,7 +72,7 @@ class WavePlus(WaveGeneric):
                 "co2_ppm": co2,
                 "voc_ppb": voc,
                 "mode": mode,
-                "x3": round(x3 / 256.0, 4)
+                "x3": round(x3 / 256.0, 4),
             }
 
     @staticmethod
@@ -132,7 +82,6 @@ class WavePlus(WaveGeneric):
         if raw == 0xFFFF:
             return None
 
-        # Known date-coded Wave Plus firmware versions.
         date_coded_versions = (0x0798, 0x1E98, 0x03C8, 0x04C8)
 
         if device_type == 2 and raw in date_coded_versions:
@@ -150,17 +99,62 @@ class WavePlus(WaveGeneric):
             return None
 
         return f"{major}.{minor}.{patch}"
- 
-    # =======================================
-    # Device commands
-    # =======================================
 
-    async def _execute_acp_command(
-        self,
-        command,
-        response_prefix,
-        timeout=None
-    ):
+    # ACP decoder
+    def decode_acp_response(self, raw):
+        """Decode the Wave Plus 0x6D ACP response."""
+
+        raw = bytes(raw)
+
+        if len(raw) != 30:
+            return {
+                "valid": False,
+                "error": f"Unexpected ACP response length: {len(raw)}",
+                "raw_hex": raw.hex(" "),
+            }
+
+        if raw[:2] != bytes([0x6D, 0x00]):
+            return {
+                "valid": False,
+                "error": "Unexpected WavePlus ACP response header",
+                "raw_hex": raw.hex(" "),
+            }
+
+        values = struct.unpack("<L2BH2B9H", raw[2:])
+
+        received_time = datetime.now(timezone.utc).timestamp()
+        elapsed = values[0]
+        cycle_start = received_time - elapsed
+
+        device_type = values[1]
+        msp_raw = values[3]
+        battery_mv = values[13]
+
+        return {
+            "valid": True,
+            "time": received_time,
+            "time_utc": datetime.fromtimestamp(
+                received_time, timezone.utc
+            ).isoformat(),
+            "time_elapsed": elapsed,
+            "cycle_start": cycle_start,
+            "cycle_start_utc": datetime.fromtimestamp(
+                cycle_start, timezone.utc
+            ).isoformat(),
+            "illuminance_raw": values[2],
+            "airthingschip": {
+                "msp": self.decode_msp_version(device_type, msp_raw),
+            },
+            "msp_firmware_raw": msp_raw,
+            "battery_mv": battery_mv,
+            "battery_voltage_v": battery_mv / 1000.0,
+            "device_type": device_type,
+            "unclassified_fields": list(values[4:13]) + [values[14]],
+            "raw_hex": raw.hex(" "),
+        }
+
+    # Device commands
+    async def _execute_acp_command(self, command, response_prefix, timeout=None):
         """
         Send an ACP command and wait for its matching response.
 
@@ -190,21 +184,13 @@ class WavePlus(WaveGeneric):
             if response_future.done():
                 return
 
-            # Matching successful response.
             if raw.startswith(response_prefix):
                 response_future.set_result(raw)
                 return
 
-            # Matching command, but device reports an error.
-            if (
-                len(raw) >= 2
-                and raw[0] == command[0]
-                and raw[1] != 0
-            ):
+            if len(raw) >= 2 and raw[0] == command[0] and raw[1] != 0:
                 response_future.set_exception(
-                    RuntimeError(
-                        f"ACP command failed: {raw.hex(' ')}"
-                    )
+                    RuntimeError(f"ACP command failed: {raw.hex(' ')}")
                 )
 
         notify_started = False
@@ -215,25 +201,23 @@ class WavePlus(WaveGeneric):
             if client.services.get_characteristic(
                 self.ACP_CHARACTERISTIC_UUID
             ) is None:
-                raise RuntimeError(
-                    "ACP characteristic not found"
-                )
+                raise RuntimeError("ACP characteristic not found")
 
             await client.start_notify(
                 self.ACP_CHARACTERISTIC_UUID,
-                command_handler
+                command_handler,
             )
             notify_started = True
 
             await client.write_gatt_char(
                 self.ACP_CHARACTERISTIC_UUID,
                 command,
-                response=True
+                response=True,
             )
 
             return await asyncio.wait_for(
                 response_future,
-                timeout=timeout
+                timeout=timeout,
             )
 
         finally:
@@ -250,23 +234,19 @@ class WavePlus(WaveGeneric):
                 await self.disconnect()
 
     async def flash_light(self):
-        """Pulse the Wave+ light ring."""
+        """Pulse the Wave Plus light ring."""
 
         await self._execute_acp_command(
             command=bytes([0x67, 0x08]),
-            response_prefix=bytes([0x67, 0x00])
+            response_prefix=bytes([0x67, 0x00]),
         )
 
     async def query1(self):
-        """
-        Retrieve the Wave+ Query 1 response.
-
-        The meaning of most returned fields is undocumented.
-        """
+        """Retrieve the Wave Plus Query 1 response."""
 
         raw = await self._execute_acp_command(
             command=bytes([0x66, 0x00]),
-            response_prefix=bytes([0x66, 0x00])
+            response_prefix=bytes([0x66, 0x00]),
         )
 
         payload = raw[2:]
@@ -280,20 +260,15 @@ class WavePlus(WaveGeneric):
 
         return {
             "values": list(values),
-            "raw_hex": raw.hex(" ")
+            "raw_hex": raw.hex(" "),
         }
 
     async def query2(self):
-        """
-        Retrieve Wave+ sampling cycle information.
-
-        Includes elapsed time, estimated cycle start,
-        and ambient light.
-        """
+        """Retrieve Wave Plus sampling cycle information."""
 
         raw = await self._execute_acp_command(
             command=bytes([0x6D]),
-            response_prefix=bytes([0x6D, 0x00])
+            response_prefix=bytes([0x6D, 0x00]),
         )
 
         payload = raw[2:]
@@ -306,37 +281,30 @@ class WavePlus(WaveGeneric):
         values = struct.unpack("<L24B", payload)
 
         received_time = datetime.now(timezone.utc).timestamp()
-
         time_elapsed = values[0]
         cycle_start = received_time - time_elapsed
 
         return {
             "time": received_time,
             "time_utc": datetime.fromtimestamp(
-                received_time,
-                timezone.utc
+                received_time, timezone.utc
             ).isoformat(),
-
             "time_elapsed": time_elapsed,
-
             "cycle_start": cycle_start,
             "cycle_start_utc": datetime.fromtimestamp(
-                cycle_start,
-                timezone.utc
+                cycle_start, timezone.utc
             ).isoformat(),
-
             "illuminance_raw": values[2],
-
-            "raw_hex": raw.hex(" ")
+            "raw_hex": raw.hex(" "),
         }
 
-
+    # Configuration
     async def collect_config(self, response_timeout=None):
         """
-        Read and decode the Wave+ configuration.
+        Read and decode the Wave Plus configuration.
 
-        Sends 66 00 through the ACP characteristic
-        and receives the configuration response.
+        Sends 66 00 through the ACP characteristic and receives
+        the configuration response.
         """
 
         from WavePlusConfig import decode_config, print_config
@@ -357,15 +325,15 @@ class WavePlus(WaveGeneric):
         def notification_handler(sender, data):
             raw = bytes(data)
 
-            print(
-                "Configuration response received:",
-                raw.hex(" ").upper(),
-                flush=True
-            )
-
             if not raw.startswith(self.CONFIG_READ_COMMAND):
                 print("Ignoring unrelated ACP response.")
                 return
+
+            print(
+                "Configuration response received:",
+                raw.hex(" ").upper(),
+                flush=True,
+            )
 
             responses.append(raw)
             response_event.set()
@@ -382,32 +350,32 @@ class WavePlus(WaveGeneric):
 
             await client.start_notify(
                 self.ACP_CHARACTERISTIC_UUID,
-                notification_handler
+                notification_handler,
             )
             notify_started = True
 
             await asyncio.sleep(0.5)
 
             print(
-                "Requesting Wave+ configuration:",
+                "Requesting Wave Plus configuration:",
                 self.CONFIG_READ_COMMAND.hex(" "),
-                flush=True
+                flush=True,
             )
 
             await client.write_gatt_char(
                 self.ACP_CHARACTERISTIC_UUID,
                 self.CONFIG_READ_COMMAND,
-                response=False
+                response=False,
             )
 
             await asyncio.wait_for(
                 response_event.wait(),
-                timeout=response_timeout
+                timeout=response_timeout,
             )
 
         except asyncio.TimeoutError:
             raise TimeoutError(
-                "Wave+ did not return a configuration response."
+                "Wave Plus did not return a configuration response."
             )
 
         finally:
@@ -424,25 +392,19 @@ class WavePlus(WaveGeneric):
                 if connected_here:
                     await self.disconnect()
 
-        raw = responses[-1]
+        config = decode_config(responses[-1])
 
-        config = decode_config(raw)
-
-        print("\n========== WAVEPLUS CONFIGURATION ==========")
+        print("\n========== WAVE PLUS CONFIGURATION ==========")
         print_config(config)
-
         print("\nConfiguration read successful.")
 
         return config
 
-
-
- 
     async def write_config_and_verify(self, config, response_timeout=None):
         from WavePlusConfig import (
             encode_config_write,
             decode_config,
-            print_config
+            print_config,
         )
 
         return await self._write_config_and_verify(
@@ -450,31 +412,20 @@ class WavePlus(WaveGeneric):
             encode_config_write,
             decode_config,
             print_config,
-            "Wave+",
-            response_timeout
+            "Wave Plus",
+            response_timeout,
         )
 
-
     async def send_time(self):
-        """
-        Send the current Unix timestamp to the Wave+.
-
-        This changes the device clock.
-        """
+        """Send the current Unix timestamp to the Wave Plus."""
 
         now = int(datetime.now(timezone.utc).timestamp())
 
-        command = struct.pack(
-            "<BBLL",
-            0x71,
-            0x52,
-            1,
-            now
-        )
+        command = struct.pack("<BBLL", 0x71, 0x52, 1, now)
 
         raw = await self._execute_acp_command(
             command=command,
-            response_prefix=bytes([0x71, 0x00, 0x52])
+            response_prefix=bytes([0x71, 0x00, 0x52]),
         )
 
         payload = raw[2:]
@@ -485,104 +436,25 @@ class WavePlus(WaveGeneric):
             )
 
         response_type, confirmation, device_time = struct.unpack(
-            "<BLL",
-            payload
+            "<BLL", payload
         )
 
         return {
             "sent_timestamp": now,
             "sent_time_utc": datetime.fromtimestamp(
-                now,
-                timezone.utc
+                now, timezone.utc
             ).isoformat(),
-
             "confirmation": confirmation,
-
             "device_timestamp": device_time,
             "device_time_utc": datetime.fromtimestamp(
-                device_time,
-                timezone.utc
+                device_time, timezone.utc
             ).isoformat(),
-
-            "raw_hex": raw.hex(" ")
+            "raw_hex": raw.hex(" "),
         }
 
-    # =======================================
-    # ACP Decoder
-    # =======================================
-
-    def decode_acp_response(self, raw):
-        """Decode the Wave+ 0x6D ACP response."""
-
-        raw = bytes(raw)
-
-        if len(raw) != 30:
-            return {
-                "valid": False,
-                "error": f"Unexpected ACP response length: {len(raw)}",
-                "raw_hex": raw.hex(" ")
-            }
-
-        if raw[:2] != bytes([0x6D, 0x00]):
-            return {
-                "valid": False,
-                "error": "Unexpected Wave+ ACP response header",
-                "raw_hex": raw.hex(" ")
-            }
-
-        values = struct.unpack("<L2BH2B9H", raw[2:])
-
-        received_time = datetime.now(timezone.utc).timestamp()
-        elapsed = values[0]
-        cycle_start = received_time - elapsed
-
-        device_type = values[1]
-        msp_raw = values[3]
-        battery_mv = values[13]
-
-        return {
-            "valid": True,
-
-            "time": received_time,
-            "time_utc": datetime.fromtimestamp(
-                received_time, timezone.utc
-            ).isoformat(),
-
-            "time_elapsed": elapsed,
-
-            "cycle_start": cycle_start,
-            "cycle_start_utc": datetime.fromtimestamp(
-                cycle_start, timezone.utc
-            ).isoformat(),
-
-            "illuminance_raw": values[2],
-
-            "airthingschip": {
-                "msp": self.decode_msp_version(
-                    device_type, msp_raw
-                )
-            },
-
-            "msp_firmware_raw": msp_raw,
-            "battery_mv": battery_mv,
-            "battery_voltage_v": battery_mv / 1000.0,
-
-            "device_type": device_type,
-
-            "unclassified_fields": (
-                list(values[4:13]) + [values[14]]
-            ),
-
-            "raw_hex": raw.hex(" ")
-        }
-
+    # History metadata
     def decode_history_metadata(self, raw):
-        """
-        Decode the Wave+ history metadata response.
-
-        Response:
-            71 00 + 13-byte metadata payload
-        """
+        """Decode the Wave Plus history metadata response."""
 
         raw = bytes(raw)
 
@@ -592,9 +464,7 @@ class WavePlus(WaveGeneric):
             )
 
         if raw[:2] != bytes([0x71, 0x00]):
-            raise ValueError(
-                "Unexpected Wave+ metadata response"
-            )
+            raise ValueError("Unexpected WavePlus metadata response")
 
         (
             metadata_type,
@@ -602,29 +472,22 @@ class WavePlus(WaveGeneric):
             unknown1,
             unknown2,
             num_records,
-            unknown3
+            unknown3,
         ) = struct.unpack("<BL4H", raw[2:])
 
         return {
             "type": metadata_type,
             "series_start": series_start,
             "series_start_utc": datetime.fromtimestamp(
-                series_start,
-                timezone.utc
+                series_start, timezone.utc
             ).isoformat(),
             "num_records": num_records,
-            "unknown": [
-                unknown1,
-                unknown2,
-                unknown3
-            ],
-            "raw_hex": raw.hex(" ")
+            "unknown": [unknown1, unknown2, unknown3],
+            "raw_hex": raw.hex(" "),
         }
 
     async def get_history_metadata(self):
-        """
-        Request and retrieve Wave+ history metadata.
-        """
+        """Request and retrieve Wave Plus history metadata."""
 
         connected_here = (
             self.client is None or not self.client.is_connected
@@ -653,24 +516,24 @@ class WavePlus(WaveGeneric):
                 self.ACP_CHARACTERISTIC_UUID
             ) is None:
                 raise RuntimeError(
-                    "Wave+ command characteristic not found"
+                    "Wave Plus command characteristic not found"
                 )
 
             await client.start_notify(
                 self.ACP_CHARACTERISTIC_UUID,
-                command_handler
+                command_handler,
             )
             notify_started = True
 
             await client.write_gatt_char(
                 self.ACP_CHARACTERISTIC_UUID,
                 bytes([0x71, 0x54, 0x00]),
-                response=True
+                response=True,
             )
 
             raw = await asyncio.wait_for(
                 metadata_future,
-                timeout=self.METADATA_TIMEOUT
+                timeout=self.METADATA_TIMEOUT,
             )
 
             return self.decode_history_metadata(raw)
@@ -688,12 +551,8 @@ class WavePlus(WaveGeneric):
             if connected_here:
                 await self.disconnect()
 
-    # =======================================
-    # History request builder
-    # =======================================
-
+    # History request and response
     def build_history_request(self, requested_blocks):
-
         if not hasattr(self, "_history_request_hours"):
             raise RuntimeError(
                 "History request hours have not been configured."
@@ -705,72 +564,70 @@ class WavePlus(WaveGeneric):
             self.MODE,
             0,
             self._history_request_hours,
-            0
+            0,
         )
 
+    def handle_history_command(self, data):
+        """Process Wave Plus history command responses."""
+
+        data = bytes(data)
+
+        if len(data) != 6:
+            return {
+                "status": "unknown",
+                "raw": data.hex(" "),
+            }
+
+        command = data[0]
+        status = data[1]
+        value = struct.unpack("<I", data[2:6])[0]
+
+        if command == 0x01 and status == 0x00:
+            self.reported_packets = value
+            return {
+                "status": "success",
+                "reported_packets": value,
+                "raw": data.hex(" "),
+            }
+
+        return {
+            "status": "error",
+            "command": command,
+            "status_code": status,
+            "value": value,
+            "raw": data.hex(" "),
+        }
+
     def is_history_complete_response(self, data, requested_blocks):
-        """
-        Wave+ six-byte response is a packet-count acknowledgement,
-        not a transfer-completion notification.
-        """
+        """Wave Plus acknowledgement is not a transfer-completion signal."""
 
         return False
 
-    # =======================================
     # History packet validation
-    # =======================================
-
     def get_history_packet_identity(self, packet):
-        """
-        Identify a Wave+ history block.
-
-        Block identity consists of:
-            series_start
-            record_number
-        """
+        """Identify a Wave Plus history block by series and record number."""
 
         packet = bytes(packet)
 
         if len(packet) != self.HISTORY_PACKET_LENGTH:
             return packet
 
-        series_start = struct.unpack_from(
-            "<I",
-            packet,
-            218
-        )[0]
+        series_start = struct.unpack_from("<I", packet, 218)[0]
+        record_number = struct.unpack_from("<H", packet, 228)[0]
 
-        record_number = struct.unpack_from(
-            "<H",
-            packet,
-            228
-        )[0]
+        return series_start, record_number
 
-        return (series_start, record_number)
-
-    # =======================================
     # History decoder
-    # =======================================
-
     @classmethod
     def decode_history_block(cls, data):
-        """Decode one 230-byte Wave+ history packet."""
+        """Decode one 230-byte Wave Plus history packet."""
 
         data = bytes(data)
 
         if len(data) != cls.HISTORY_PACKET_LENGTH:
-            raise ValueError(
-                f"Unexpected packet length: {len(data)}"
-            )
+            raise ValueError(f"Unexpected packet length: {len(data)}")
 
-        # -----------------------------------
-        # Main packet data
-        # -----------------------------------
-
-        parts = struct.unpack(
-            "<8H HH 12H 12B 12H 12H",
-            data[:104]
-        )
+        parts = struct.unpack("<8H HH 12H 12B 12H 12H", data[:104])
 
         radon_st = parts[8]
         radon_lt = parts[9]
@@ -780,75 +637,41 @@ class WavePlus(WaveGeneric):
         pressures = parts[34:46]
         co2_values = parts[46:58]
 
-        # -----------------------------------
-        # Additional per-sample data
-        # -----------------------------------
-
         sample_extras = []
 
         for index in range(cls.RECORDS_PER_PACKET):
-
             pos = 104 + index * 8
-
-            x4, voc, x3 = struct.unpack_from(
-                "<2HL",
-                data,
-                pos
-            )
+            x4, voc, x3 = struct.unpack_from("<2HL", data, pos)
 
             sample_extras.append({
                 "x4": x4,
                 "voc_ppb": voc,
-                "x3": x3
+                "x3": x3,
             })
 
-        # -----------------------------------
-        # Packet tail
-        # -----------------------------------
-
-        tail = struct.unpack(
-            "<12B 6B L 4H",
-            data[200:230]
-        )
+        tail = struct.unpack("<12B 6B L 4H", data[200:230])
 
         ambient_lights = tail[:12]
-
         series_start = tail[18]
-
         record_number = tail[22]
-
-        # -----------------------------------
-        # Timestamps
-        # -----------------------------------
 
         hour_start = series_start + record_number * 3600
 
         block_time = datetime.fromtimestamp(
-            hour_start,
-            timezone.utc
+            hour_start, timezone.utc
         ).isoformat()
 
         series_start_time = datetime.fromtimestamp(
-            series_start,
-            timezone.utc
+            series_start, timezone.utc
         ).isoformat()
-
-        # -----------------------------------
-        # Individual readings
-        # -----------------------------------
 
         records = []
 
         for index in range(cls.RECORDS_PER_PACKET):
-
-            timestamp = (
-                hour_start
-                + index * cls.SAMPLE_INTERVAL_SECONDS
-            )
+            timestamp = hour_start + index * cls.SAMPLE_INTERVAL_SECONDS
 
             sample_time = datetime.fromtimestamp(
-                timestamp,
-                timezone.utc
+                timestamp, timezone.utc
             ).isoformat()
 
             extras = sample_extras[index]
@@ -863,18 +686,18 @@ class WavePlus(WaveGeneric):
                 "timestamp_utc": sample_time,
                 "index": index,
                 "sample": index + 1,
-                "temperature_c": round((temperatures[index] - 27315) / 100, 2),
+                "temperature_c": round(
+                    (temperatures[index] - 27315) / 100, 2
+                ),
                 "humidity_pct": round(humidities[index] / 2, 2),
                 "pressure_hpa": round(pressures[index] / 50, 2),
                 "co2_ppm": co2_values[index],
                 "voc_ppb": extras["voc_ppb"],
                 "illuminance_raw": ambient_lights[index],
-
                 "radon_st": radon_st,
                 "radon_lt": radon_lt,
-
                 "x3": round(extras["x3"] / 256, 4),
-                "x4": extras["x4"]
+                "x4": extras["x4"],
             })
 
         return {
@@ -888,43 +711,28 @@ class WavePlus(WaveGeneric):
             "radon_st": radon_st,
             "radon_lt": radon_lt,
             "raw_hex": data.hex(" "),
-            "records": records
+            "records": records,
         }
 
-    # =======================================
     # History collection
-    # =======================================
-
     async def collect_history(
         self,
         hours=DEFAULT_HOURS,
         full=False,
         timeout=None,
-        history_file=None
     ):
         """
-        Collect Wave+ history.
+        Collect and store Wave Plus history.
 
-        Incremental mode:
-            Requests the specified number of hours.
-
-        Full mode:
-            Requests all history reported by the device.
-
-        Metadata determines the available history blocks.
-        BLE transfer is handled by WaveGeneric.
+        Incremental mode retrieves the requested number of hours.
+        Full mode retrieves all history reported by the device.
         """
 
         if not full:
             if not isinstance(hours, int):
                 raise TypeError("hours must be an integer")
-
             if hours <= 0:
                 raise ValueError("hours must be greater than zero")
-
-        # -----------------------------------
-        # Retrieve device metadata
-        # -----------------------------------
 
         metadata = None
 
@@ -932,66 +740,37 @@ class WavePlus(WaveGeneric):
             try:
                 metadata = await self.get_history_metadata()
                 break
-
             except asyncio.TimeoutError:
                 if attempt >= self.METADATA_RETRIES:
                     raise
 
                 print(
                     "History metadata request timed out. "
-                    "Retrying in "
-                    f"{self.METADATA_RETRY_DELAY} seconds..."
+                    f"Retrying in {self.METADATA_RETRY_DELAY} seconds..."
                 )
-
                 await asyncio.sleep(self.METADATA_RETRY_DELAY)
-        print("\nRAW HISTORY METADATA:")
-        print(metadata)
 
         available_blocks = metadata["num_records"]
 
         if available_blocks <= 0:
-            raise RuntimeError(
-                "Wave+ reported no available history."
-            )
-
-        # -----------------------------------
-        # Determine request size
-        # -----------------------------------
+            raise RuntimeError("Wave Plus reported no available history.")
 
         if full:
             requested_blocks = available_blocks
-            requested_hours = requested_blocks - 1
         else:
-            requested_blocks = min(
-                available_blocks,
-                hours + 1
-            )
-            requested_hours = requested_blocks - 1
+            requested_blocks = min(available_blocks, hours + 1)
 
-
+        requested_hours = requested_blocks - 1
         self._history_request_hours = requested_hours
 
         print("========== WAVE+ HISTORY REQUEST ==========")
-
-        print(
-            f"Metadata: {available_blocks}"
-        )
-
-        print(
-            f"Requested hours: {requested_hours}"
-        )
-
-        print(
-            f"Expected blocks: {requested_blocks}"
-        )
-
-        # -----------------------------------
-        # Collect raw BLE packets
-        # -----------------------------------
+        print(f"Metadata: {available_blocks}")
+        print(f"Requested hours: {requested_hours}")
+        print(f"Expected blocks: {requested_blocks}")
 
         transfer = await super().collect_history(
             requested_blocks=requested_blocks,
-            timeout=timeout
+            timeout=timeout,
         )
 
         reported_packets = next(
@@ -1000,16 +779,11 @@ class WavePlus(WaveGeneric):
                 for response in transfer["command_responses"]
                 if len(response) == 6 and response[:2] == b"\x01\x00"
             ),
-            None
+            None,
         )
 
-        # -----------------------------------
-        # Decode packets
-        # -----------------------------------
-
         valid_packets = [
-            packet
-            for packet in transfer["packets"]
+            packet for packet in transfer["packets"]
             if self.get_history_packet_identity(packet) != (0, 0)
         ]
 
@@ -1021,7 +795,7 @@ class WavePlus(WaveGeneric):
         blocks.sort(
             key=lambda block: (
                 block["series_start"],
-                block["record_number"]
+                block["record_number"],
             )
         )
 
@@ -1030,10 +804,6 @@ class WavePlus(WaveGeneric):
             for response in transfer["command_responses"]
         ]
 
-        # -----------------------------------
-        # Save history
-        # -----------------------------------
-
         retrieval = {
             "mode": self.MODE,
             "full": full,
@@ -1041,100 +811,59 @@ class WavePlus(WaveGeneric):
             "requested_blocks": requested_blocks,
             "available_blocks": available_blocks,
             "last_poll_received_blocks": len(blocks),
-            "last_poll_sentinel_packets": len(transfer["packets"]) - len(valid_packets),
+            "last_poll_sentinel_packets": (
+                len(transfer["packets"]) - len(valid_packets)
+            ),
             "metadata": metadata,
             "command_responses": command_responses,
             "reported_packets": reported_packets,
             "device_confirmed": transfer["device_confirmed"],
-            "timed_out": transfer["timed_out"]
-            
+            "timed_out": transfer["timed_out"],
         }
 
         result = self.save_history(
             new_blocks=blocks,
             retrieval=retrieval,
-            storage_dir=self.HISTORY_DIR
+            storage_dir=self.HISTORY_DIR,
         )
 
-        # -----------------------------------
-        # Summary
-        # -----------------------------------
-
         print("========== WAVE+ HISTORY SUMMARY ==========")
-
         print(f"Metadata record count: {available_blocks}")
         print(f"Requested blocks: {requested_blocks}")
 
         print("\n--- BLE Transfer ---")
-
         print(
             f"Notifications received: "
             f"{transfer['notification_count']}/{requested_blocks}"
         )
-
-        print(
-            f"Unique raw packets received: "
-            f"{transfer['received_blocks']}"
-        )
-
-        print(
-            f"Duplicate notifications: "
-            f"{transfer['duplicate_count']}"
-        )
-
-        print(
-            f"Device reported packets: "
-            f"{transfer['reported_blocks']}"
-        )
-
-        print(
-            f"Notification complete: "
-            f"{transfer['notification_complete']}"
-        )
-
-        print(
-            f"Unique packet complete: "
-            f"{transfer['unique_complete']}"
-        )
-
-        print(
-            f"Request rejected: "
-            f"{transfer['request_rejected']}"
-        )
-
-        print(
-            f"Timed out: "
-            f"{transfer['timed_out']}"
-        )
+        print(f"Unique raw packets received: {transfer['received_blocks']}")
+        print(f"Duplicate notifications: {transfer['duplicate_count']}")
+        print(f"Device reported packets: {transfer['reported_blocks']}")
+        print(f"Notification complete: {transfer['notification_complete']}")
+        print(f"Unique packet complete: {transfer['unique_complete']}")
+        print(f"Request rejected: {transfer['request_rejected']}")
+        print(f"Timed out: {transfer['timed_out']}")
 
         print("\n--- Decoded History ---")
-
-        print(
-            f"Valid history blocks: {len(blocks)}"
-        )
-
+        print(f"Valid history blocks: {len(blocks)}")
         print(
             f"Empty sentinel packets: "
             f"{len(transfer['packets']) - len(valid_packets)}"
         )
-
         print(
             f"Valid readings decoded: "
             f"{sum(block['record_count'] for block in blocks)}"
         )
 
         print("\n--- HistoryStore ---")
-
         print(
             f"Total unique blocks stored: "
             f"{result['retrieval']['total_blocks']}"
         )
-
         print(
             f"Total unique readings stored: "
             f"{result['retrieval']['total_records']}"
         )
-
         print(
             f"Saved: "
             f"{self.HISTORY_DIR / f'{self.model_id}_{self.actual_serial or self.SN}.json'}"
