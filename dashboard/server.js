@@ -7,10 +7,10 @@ const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 
+const AIRTHINGS_API = "http://127.0.0.1:8000";
 
 const PROJECT_DIR = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(__dirname, "public");
-const HISTORY_DIR = path.join(PROJECT_DIR, "history");
 const DEVICES_FILE = path.join(PROJECT_DIR, "devices.json");
 const CONFIG_FILE = path.join(__dirname, "server_config.json");
 const QUERY_SCRIPT = path.join(PROJECT_DIR, "QueryWave.py");
@@ -35,6 +35,78 @@ let scheduler_timer = null;
 let next_history_run = null;
 let last_job = null;
 let shutting_down = false;
+
+function api_get(endpoint) {
+  return new Promise((resolve, reject) => {
+    const request = http.get(
+      `${AIRTHINGS_API}${endpoint}`,
+      response => {
+        let body = "";
+
+        response.setEncoding("utf8");
+
+        response.on("data", chunk => {
+          body += chunk;
+        });
+
+        response.on("end", () => {
+          if (
+            response.statusCode < 200 ||
+            response.statusCode >= 300
+          ) {
+            return reject(
+              new Error(
+                `Airthings API returned HTTP ${response.statusCode}: ${body}`
+              )
+            );
+          }
+
+          try {
+            resolve(JSON.parse(body));
+          } catch {
+            reject(
+              new Error("Invalid JSON response from Airthings API")
+            );
+          }
+        });
+      }
+    );
+
+    request.setTimeout(15000, () => {
+      request.destroy(
+        new Error("Airthings API request timed out")
+      );
+    });
+
+    request.on("error", reject);
+  });
+}
+
+async function api_get_all(endpoint) {
+  const results = [];
+  const limit = 10000;
+  let offset = 0;
+
+  while (true) {
+    const separator = endpoint.includes("?") ? "&" : "?";
+
+    const data = await api_get(
+      `${endpoint}${separator}limit=${limit}&offset=${offset}`
+    );
+
+    const records = data.records || data.responses || [];
+
+    results.push(...records);
+
+    if (data.next_offset === null || data.next_offset === undefined) {
+      break;
+    }
+
+    offset = data.next_offset;
+  }
+
+  return results;
+}
 
 function load_config() {
   try {
@@ -294,77 +366,6 @@ function read_body(req) {
   });
 }
 
-function safe_read_json(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function read_jsonl(file) {
-  try {
-    return fs.readFileSync(file, "utf8")
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map(line => {
-        try {
-          return JSON.parse(line);
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-function history_file_for(device) {
-  return path.join(
-    HISTORY_DIR,
-    `${device.model_id}_${device.serial}.json`
-  );
-}
-
-function acp_file_for(device) {
-  return path.join(
-    HISTORY_DIR,
-    `${device.model_id}_${device.serial}_acp.json`
-  );
-}
-
-function flatten_history(document) {
-  if (!document) return [];
-  if (Array.isArray(document)) return document;
-  if (Array.isArray(document.records)) return document.records;
-  if (!Array.isArray(document.blocks)) return [];
-
-  const records = [];
-
-  for (const block of document.blocks) {
-    const block_records = Array.isArray(block.records)
-      ? block.records
-      : [];
-
-    for (const record of block_records) {
-      records.push({
-        ...record,
-        block_timestamp:
-          record.block_timestamp ??
-          block.timestamp ??
-          block.block_timestamp,
-        block_time_utc:
-          record.block_time_utc ??
-          block.timestamp_utc ??
-          block.block_time_utc
-      });
-    }
-  }
-
-  return records;
-}
-
 function parse_timestamp_value(value) {
   if (typeof value === "number" && Number.isFinite(value)) {
     return value;
@@ -400,27 +401,25 @@ function record_timestamp(record) {
   );
 }
 
-function load_device_history(device) {
-  const document = safe_read_json(history_file_for(device));
+async function load_device_history(device) {
+  const serial = encodeURIComponent(String(device.serial));
 
-  return flatten_history(document)
+  const records = await api_get_all(
+    `/api/devices/${serial}/history`
+  );
+
+  return records
     .map(record => {
       const timestamp = record_timestamp(record);
 
-      if (timestamp === null) {
-        return null;
-      }
+      if (timestamp === null) return null;
 
       return {
         ...record,
-
-        // Standardized timestamp fields for both models.
         timestamp,
-        timestamp_utc: new Date(
-          timestamp * 1000
-        ).toISOString(),
-
-        // Retain for existing dashboard compatibility.
+        timestamp_utc:
+          record.timestamp_utc ||
+          new Date(timestamp * 1000).toISOString(),
         _timestamp: timestamp
       };
     })
@@ -428,38 +427,44 @@ function load_device_history(device) {
     .sort((a, b) => a.timestamp - b.timestamp);
 }
 
-function load_device_acp(device) {
-  const file = acp_file_for(device);
+async function load_device_acp(device) {
+  const serial = encodeURIComponent(String(device.serial));
 
-  if (!fs.existsSync(file)) return [];
-
-  const content = fs.readFileSync(file, "utf8").trim();
-  if (!content) return [];
-
-  try {
-    const parsed = JSON.parse(content);
-    return Array.isArray(parsed) ? parsed : [parsed];
-  } catch {
-    return read_jsonl(file);
-  }
+  return api_get_all(
+    `/api/devices/${serial}/acp`
+  );
 }
 
-function latest_record(records) {
-  return records.length ? records[records.length - 1] : null;
-}
+async function get_device_data(device) {
+  const serial = encodeURIComponent(String(device.serial));
 
-function get_device_data(device) {
-  const records = load_device_history(device);
-  const latest = latest_record(records);
-  const acp = load_device_acp(device);
-  const latest_acp = acp.length ? acp[acp.length - 1] : null;
+  const [history_data, acp_data] = await Promise.all([
+    api_get(
+      `/api/devices/${serial}/history?limit=1&order=desc`
+    ),
+    api_get(
+      `/api/devices/${serial}/acp?limit=1&order=desc`
+    )
+  ]);
+
+  const latest = history_data.records?.[0] || null;
+  const latest_acp = acp_data.responses?.[0] || null;
+
+  const timestamp = latest
+    ? record_timestamp(latest)
+    : null;
 
   return {
     ...device,
-    record_count: records.length,
-    latest,
+    record_count: history_data.total || 0,
+    latest: latest
+      ? {
+          ...latest,
+          _timestamp: timestamp
+        }
+      : null,
     latest_acp,
-    last_reading_timestamp: latest?._timestamp ?? null
+    last_reading_timestamp: timestamp
   };
 }
 
@@ -666,7 +671,7 @@ function metric_value(record, metric) {
     : null;
 }
 
-function get_comparison(serials, metric, hours) {
+async function get_comparison(serials, metric, hours) {
   const cutoff = hours > 0
     ? Date.now() / 1000 - hours * 3600
     : 0;
@@ -675,16 +680,31 @@ function get_comparison(serials, metric, hours) {
     serials.includes(String(device.serial))
   );
 
-  return devices.map(device => {
-    const records = load_device_history(device);
+  return Promise.all(devices.map(async device => {
+    const start = cutoff > 0
+      ? new Date(cutoff * 1000).toISOString()
+      : null;
+
+    const endpoint = start
+      ? `/api/devices/${encodeURIComponent(String(device.serial))}/history?start=${encodeURIComponent(start)}`
+      : `/api/devices/${encodeURIComponent(String(device.serial))}/history`;
+
+    const records = await api_get_all(endpoint);
 
     const points = records
-      .filter(record => record._timestamp >= cutoff)
       .map(record => ({
-        x: record._timestamp * 1000,
+        timestamp: record_timestamp(record),
         y: metric_value(record, metric)
       }))
-      .filter(point => point.y !== null);
+      .filter(point =>
+        point.timestamp !== null &&
+        point.timestamp >= cutoff &&
+        point.y !== null
+      )
+      .map(point => ({
+        x: point.timestamp * 1000,
+        y: point.y
+      }));
 
     return {
       serial: device.serial,
@@ -692,7 +712,7 @@ function get_comparison(serials, metric, hours) {
       model: device.model,
       points
     };
-  });
+  }));
 }
 
 async function handle_api(req, res, url) {
@@ -773,33 +793,24 @@ async function handle_api(req, res, url) {
   // Devices
   // ----------------------------------------------
 
-  if (
-    req.method === "GET" &&
-    pathname === "/api/devices"
-  ) {
-    return send_json(
-      res,
-      200,
-      read_devices().map(get_device_data)
+  if (req.method === "GET" && url.pathname === "/api/devices") {
+    const devices = read_devices();
+    const result = await Promise.all(
+      devices.map(device => get_device_data(device))
     );
+
+    return send_json(res, 200, result);
   }
 
-  if (
-    req.method === "GET" &&
-    pathname === "/api/data"
-  ) {
-    const devices = read_devices().map(device => {
-      const data = get_device_data(device);
-
-      return {
-        ...data,
-        history: undefined
-      };
-    });
+  if (req.method === "GET" && url.pathname === "/api/data") {
+    const devices = read_devices();
+    const result = await Promise.all(
+      devices.map(device => get_device_data(device))
+    );
 
     return send_json(res, 200, {
-      devices,
-      generated_at: new Date().toISOString()
+      generated_at: new Date().toISOString(),
+      devices: result
     });
   }
 
@@ -934,7 +945,7 @@ async function handle_api(req, res, url) {
     return send_json(res, 200, {
       metric,
       hours: range === "all" ? null : hours,
-      series: get_comparison(serials, metric, hours)
+      series: await get_comparison(serials, metric, hours)
     });
   }
 
@@ -959,12 +970,34 @@ async function handle_api(req, res, url) {
       });
     }
 
+    const start = url.searchParams.get("start");
+    const end = url.searchParams.get("end");
+
+    const history_endpoint =
+      `/api/devices/${encodeURIComponent(serial)}/history`;
+
+    const params = new URLSearchParams();
+
+    if (start) params.set("start", start);
+    if (end) params.set("end", end);
+
+    const history_url = params.toString()
+      ? `${history_endpoint}?${params.toString()}`
+      : history_endpoint;
+
+    const [device_data, history, acp] = await Promise.all([
+      get_device_data(device),
+      api_get_all(history_url),
+      load_device_acp(device)
+    ]);
+
     return send_json(res, 200, {
-      device: get_device_data(device),
-      history: load_device_history(device),
-      acp: load_device_acp(device)
+      device: device_data,
+      history,
+      acp
     });
   }
+
 
   // ----------------------------------------------
   // Device management
@@ -1212,8 +1245,6 @@ server.listen(PORT, () => {
   console.log(
     `Airthings Dashboard V3 running at http://localhost:${PORT}`
   );
-
-  console.log(`History directory: ${HISTORY_DIR}`);
 
   start_scheduler();
 });
