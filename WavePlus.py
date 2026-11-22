@@ -3,7 +3,6 @@
 """Airthings Wave+ device implementation."""
 
 import asyncio
-from importlib.metadata import metadata
 import struct
 from datetime import datetime, timezone
 
@@ -39,6 +38,8 @@ class WavePlus(WaveGeneric):
     SAMPLE_INTERVAL_SECONDS = 300
 
     METADATA_TIMEOUT = 60
+    METADATA_RETRIES = 1
+    METADATA_RETRY_DELAY = 2
 
     # =======================================
     # Config Comamnds
@@ -124,6 +125,31 @@ class WavePlus(WaveGeneric):
                 "x3": round(x3 / 256.0, 4)
             }
 
+    @staticmethod
+    def decode_msp_version(device_type, raw):
+        """Decode the Wave Plus MSP firmware version."""
+
+        if raw == 0xFFFF:
+            return None
+
+        # Known date-coded Wave Plus firmware versions.
+        date_coded_versions = (0x0798, 0x1E98, 0x03C8, 0x04C8)
+
+        if device_type == 2 and raw in date_coded_versions:
+            return (
+                f"{2010 + (raw & 0x0F)}-"
+                f"{(raw >> 4) & 0x0F:02d}-"
+                f"{raw >> 8:02d}"
+            )
+
+        major = raw >> 14
+        minor = (raw >> 8) & 0x3F
+        patch = (raw >> 6) & 0x03
+
+        if major == minor == patch == 0:
+            return None
+
+        return f"{major}.{minor}.{patch}"
  
     # =======================================
     # Device commands
@@ -397,7 +423,7 @@ class WavePlus(WaveGeneric):
             finally:
                 if connected_here:
                     await self.disconnect()
-                    
+
         raw = responses[-1]
 
         config = decode_config(raw)
@@ -482,9 +508,8 @@ class WavePlus(WaveGeneric):
         }
 
     # =======================================
-    # Metadata
+    # ACP Decoder
     # =======================================
-
 
     def decode_acp_response(self, raw):
         """Decode the Wave+ 0x6D ACP response."""
@@ -505,17 +530,19 @@ class WavePlus(WaveGeneric):
                 "raw_hex": raw.hex(" ")
             }
 
-        payload = raw[2:]
-        values = struct.unpack("<L24B", payload)
+        values = struct.unpack("<L2BH2B9H", raw[2:])
 
         received_time = datetime.now(timezone.utc).timestamp()
         elapsed = values[0]
         cycle_start = received_time - elapsed
 
-        battery_mv = struct.unpack_from("<H", raw, 26)[0]
+        device_type = values[1]
+        msp_raw = values[3]
+        battery_mv = values[13]
 
         return {
             "valid": True,
+
             "time": received_time,
             "time_utc": datetime.fromtimestamp(
                 received_time, timezone.utc
@@ -530,14 +557,24 @@ class WavePlus(WaveGeneric):
 
             "illuminance_raw": values[2],
 
+            "airthingschip": {
+                "msp": self.decode_msp_version(
+                    device_type, msp_raw
+                )
+            },
+
+            "msp_firmware_raw": msp_raw,
             "battery_mv": battery_mv,
             "battery_voltage_v": battery_mv / 1000.0,
 
-            "unknown_bytes": list(values[1:2] + values[3:]),
+            "device_type": device_type,
+
+            "unclassified_fields": (
+                list(values[4:13]) + [values[14]]
+            ),
 
             "raw_hex": raw.hex(" ")
         }
-
 
     def decode_history_metadata(self, raw):
         """
@@ -889,7 +926,24 @@ class WavePlus(WaveGeneric):
         # Retrieve device metadata
         # -----------------------------------
 
-        metadata = await self.get_history_metadata()
+        metadata = None
+
+        for attempt in range(self.METADATA_RETRIES + 1):
+            try:
+                metadata = await self.get_history_metadata()
+                break
+
+            except asyncio.TimeoutError:
+                if attempt >= self.METADATA_RETRIES:
+                    raise
+
+                print(
+                    "History metadata request timed out. "
+                    "Retrying in "
+                    f"{self.METADATA_RETRY_DELAY} seconds..."
+                )
+
+                await asyncio.sleep(self.METADATA_RETRY_DELAY)
         print("\nRAW HISTORY METADATA:")
         print(metadata)
 

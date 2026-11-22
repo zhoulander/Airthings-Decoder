@@ -79,6 +79,9 @@ class WaveGeneric:
         self.MacAddr = MAC
 
         self.sensors = self.Sensors()
+        self.actual_serial = None
+        self.model_id = None
+        self.model_name = None
 
         self.client = None
         self.periph = None
@@ -217,7 +220,7 @@ class WaveGeneric:
                 continue
 
             try:
-                identity = await self.identify_device(address)
+                identity = await self.identify_device(device)
 
             except Exception as exc:
                 print(

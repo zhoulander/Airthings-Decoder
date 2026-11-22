@@ -82,20 +82,33 @@ class WaveMini(WaveGeneric):
                 "voc_ppb": voc
             }
 
+    @staticmethod
+    def decode_firmware_version(raw):
+        if raw == 0xFFFFFFFF:
+            return None
+
+        major = (raw >> 24) & 0xFF
+        minor = (raw >> 16) & 0xFF
+        patch = (raw >> 8) & 0xFF
+
+        if major == minor == patch == 0:
+            return None
+
+        return f"{major}.{minor}.{patch}"
+
     # =======================================
     # ACP Decoder
     # =======================================
 
     def decode_acp_response(self, raw):
-        """
-        Decode confirmed Wave Mini ACP response fields.
-        """
+        """Decode Wave Mini ACP response fields."""
 
-        # Validate command and minimum response length.
-        if len(raw) < 28:
+        raw = bytes(raw)
+
+        if len(raw) != 34:
             return {
                 "valid": False,
-                "error": "ACP response too short"
+                "error": f"Unexpected ACP response length: {len(raw)}"
             }
 
         if raw[0] != self.ACP_COMMAND[0]:
@@ -104,17 +117,29 @@ class WaveMini(WaveGeneric):
                 "error": "Unexpected ACP response command"
             }
 
+        values = struct.unpack("<2L4B2HL4HL", raw[2:])
+
+        ble_firmware_raw = values[1]
+        illuminance_lux = int.from_bytes(raw[22:24], "little")
+        battery_mv = values[11]
+
         return {
             "valid": True,
-            "illuminance_raw": raw[7],
+
+            "airthingschip": {
+                "ble": values[1],
+                "sub": values[8]
+            },
+
             "illuminance_lux": int.from_bytes(
                 raw[22:24], "little"
             ),
-            "battery_mv": int.from_bytes(
-                raw[26:28], "little"
-            )
-        }
 
+            "battery_mv": values[11],
+            "battery_voltage_v": values[11] / 1000.0,
+
+            "raw_hex": raw.hex(" ")
+        }
     
     # =======================================
     # Configuration
