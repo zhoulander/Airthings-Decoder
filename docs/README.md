@@ -74,7 +74,8 @@ node server.js
 
 The dashboard server automatically creates `server_config.json` with default settings if it does not already exist.
 
-Open the dashboard in a browser using the configured port.
+Open the dashboard in a browser using the configured port.  
+http://localhost:3000/index.html
 
 Leave this process running alongside the API service.
 
