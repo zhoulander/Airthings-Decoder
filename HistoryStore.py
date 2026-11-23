@@ -115,18 +115,38 @@ class HistoryStore:
                 and value not in (0, 0xFFFFFFFF)
             )
 
+        def valid_block(block):
+            if not valid_timestamp(block.get("block_timestamp")):
+                return False
+
+            # Some models include a series_start field.
+            # If present, it must also be valid.
+            if (
+                "series_start" in block
+                and not valid_timestamp(block["series_start"])
+            ):
+                return False
+
+            return True
+
         # Remove previously persisted invalid blocks.
         existing_blocks = [
             block
             for block in existing.get("blocks", [])
-            if valid_timestamp(block.get("block_timestamp"))
+            if valid_block(block)
         ]
 
         # Remove flattened records belonging to invalid blocks.
         existing_records = [
             record
             for record in existing.get("records", [])
-            if valid_timestamp(record.get("block_timestamp"))
+            if (
+                valid_timestamp(record.get("block_timestamp"))
+                and (
+                    "series_start" not in record
+                    or valid_timestamp(record["series_start"])
+                )
+            )
         ]
 
         block_map = {
@@ -158,9 +178,7 @@ class HistoryStore:
         for incoming_block in new_blocks:
 
             # Reject invalid blocks before storing anything.
-            if not valid_timestamp(
-                incoming_block.get("block_timestamp")
-            ):
+            if not valid_block(incoming_block):
                 blocks_rejected += 1
                 continue
 

@@ -16,6 +16,20 @@ const CONFIG_FILE = path.join(__dirname, "server_config.json");
 const QUERY_SCRIPT = path.join(PROJECT_DIR, "QueryWave.py");
 const PYTHON = path.join(PROJECT_DIR, ".venv", "bin", "python");
 
+const DEVICE_HEALTH_FILE = path.join(
+  __dirname,
+  "device_health_history.jsonl"
+);
+
+const DEVICE_HEALTH_STATE_FILE = path.join(
+  __dirname,
+  "device_health_state.json"
+);
+
+const DEVICE_HEALTH_RETENTION_DAYS = 30;
+const DEVICE_HEALTH_RETENTION_MS =
+  DEVICE_HEALTH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
 const DEFAULT_CONFIG = {
   port: 3000,
   history_interval_minutes: 180,
@@ -520,6 +534,145 @@ function append_job_output(job, chunk) {
   }
 }
 
+function load_device_health_state() {
+  try {
+    return JSON.parse(
+      fs.readFileSync(DEVICE_HEALTH_STATE_FILE, "utf8")
+    );
+  } catch {
+    return {};
+  }
+}
+
+function save_device_health_state(state) {
+  const temp = `${DEVICE_HEALTH_STATE_FILE}.tmp`;
+
+  fs.writeFileSync(
+    temp,
+    JSON.stringify(state, null, 2)
+  );
+
+  fs.renameSync(temp, DEVICE_HEALTH_STATE_FILE);
+}
+
+function prune_device_health_history() {
+  if (!fs.existsSync(DEVICE_HEALTH_FILE)) {
+    return;
+  }
+
+  try {
+    const cutoff = Date.now() - DEVICE_HEALTH_RETENTION_MS;
+
+    const lines = fs.readFileSync(
+      DEVICE_HEALTH_FILE,
+      "utf8"
+    ).split(/\r?\n/);
+
+    const retained = lines.filter(line => {
+      if (!line.trim()) return false;
+
+      try {
+        const event = JSON.parse(line);
+        const timestamp = Date.parse(event.timestamp);
+
+        // Preserve records with an unrecognizable timestamp
+        // rather than accidentally deleting them.
+        return !Number.isFinite(timestamp) || timestamp >= cutoff;
+      } catch {
+        return false;
+      }
+    });
+
+    fs.writeFileSync(
+      DEVICE_HEALTH_FILE,
+      retained.length
+        ? `${retained.join("\n")}\n`
+        : ""
+    );
+  } catch (error) {
+    console.error("Could not prune device health history:", error);
+  }
+}
+
+function record_device_health_event(job, event) {
+  if (
+    !event ||
+    event.event !== "device_attempt" ||
+    !event.serial ||
+    typeof event.success !== "boolean"
+  ) {
+    return;
+  }
+
+  const record = {
+    ...event,
+    job_id: job.id,
+    job_type: job.type
+  };
+
+  try {
+    prune_device_health_history();
+
+    fs.appendFileSync(
+      DEVICE_HEALTH_FILE,
+      `${JSON.stringify(record)}\n`
+    );
+
+    if (record.success) {
+      const state = load_device_health_state();
+      const serial = String(record.serial);
+
+      state[serial] = {
+        device: record.device,
+        serial,
+        model: record.model,
+        model_id: record.model_id,
+        last_success: record.timestamp,
+        last_success_job_id: job.id
+      };
+
+      save_device_health_state(state);
+    }
+  } catch (error) {
+    console.error("Could not save device health event:", error);
+  }
+}
+
+function process_job_stdout_line(job, line) {
+  const prefix = "EVENT_JSON:";
+
+  if (!line.startsWith(prefix)) {
+    return;
+  }
+
+  try {
+    const event = JSON.parse(line.slice(prefix.length));
+    record_device_health_event(job, event);
+  } catch (error) {
+    console.error("Invalid QueryWave JSON event:", error.message);
+  }
+}
+
+function process_job_stdout(job, chunk) {
+  append_job_output(job, chunk);
+
+  job.stdout_buffer += chunk.toString();
+
+  const lines = job.stdout_buffer.split(/\r?\n/);
+  job.stdout_buffer = lines.pop() || "";
+
+  for (const line of lines) {
+    process_job_stdout_line(job, line);
+  }
+}
+
+function finish_job_stdout(job) {
+  if (job.stdout_buffer) {
+    process_job_stdout_line(job, job.stdout_buffer);
+    job.stdout_buffer = "";
+  }
+}
+
 function process_queue() {
   if (
     active_job ||
@@ -534,6 +687,7 @@ function process_queue() {
 
   job.status = "running";
   job.started_at = new Date().toISOString();
+  job.stdout_buffer = "";
 
   const args = build_query_args(job);
 
@@ -546,7 +700,7 @@ function process_queue() {
   });
 
   child.stdout.on("data", chunk => {
-    append_job_output(job, chunk);
+    process_job_stdout(job, chunk);
   });
 
   child.stderr.on("data", chunk => {
@@ -559,6 +713,7 @@ function process_queue() {
   });
 
   child.on("close", code => {
+    finish_job_stdout(job);
     finish_job(job, code);
   });
 }
@@ -811,6 +966,37 @@ async function handle_api(req, res, url) {
     return send_json(res, 200, {
       generated_at: new Date().toISOString(),
       devices: result
+    });
+  }
+
+  // ----------------------------------------------
+  // Device health history
+  // ----------------------------------------------
+
+  if (
+    req.method === "GET" &&
+    pathname === "/api/device-health"
+  ) {
+    let events = [];
+
+    try {
+      if (fs.existsSync(DEVICE_HEALTH_FILE)) {
+        events = fs.readFileSync(
+          DEVICE_HEALTH_FILE,
+          "utf8"
+        )
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map(line => JSON.parse(line));
+      }
+    } catch (error) {
+      console.error("Could not read device health history:", error);
+    }
+
+    return send_json(res, 200, {
+      retention_days: DEVICE_HEALTH_RETENTION_DAYS,
+      events,
+      devices: load_device_health_state()
     });
   }
 
@@ -1240,6 +1426,8 @@ const server = http.createServer(
 );
 
 const PORT = Number(config.port) || 3000;
+
+prune_device_health_history();
 
 server.listen(PORT, () => {
   console.log(

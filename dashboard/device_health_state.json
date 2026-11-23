@@ -1,0 +1,26 @@
+{
+  "009661": {
+    "device": "Stairs",
+    "serial": "009661",
+    "model": "WaveMini",
+    "model_id": 2920,
+    "last_success": "2026-11-23T16:46:51.977239+00:00",
+    "last_success_job_id": 20
+  },
+  "008654": {
+    "device": "Kid's room",
+    "serial": "008654",
+    "model": "WavePlus",
+    "model_id": 2930,
+    "last_success": "2026-11-23T16:47:12.604457+00:00",
+    "last_success_job_id": 20
+  },
+  "013586": {
+    "device": "Basement",
+    "serial": "013586",
+    "model": "WavePlus",
+    "model_id": 2930,
+    "last_success": "2026-11-23T16:25:42.683180+00:00",
+    "last_success_job_id": 19
+  }
+}

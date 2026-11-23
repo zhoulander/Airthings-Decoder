@@ -26,6 +26,15 @@ DEFAULT_HISTORY_HOURS = 3
 RSSI_SCAN_TIMEOUT = 5
 DEVICE_CONNECT_DELAY = 5
 
+MAX_DEVICE_ATTEMPTS = 3
+DEVICE_RETRY_DELAY = 5
+
+def emit_event(event_data):
+    """Emit a structured event for server.js to capture."""
+    print(
+        f"EVENT_JSON:{json.dumps(event_data)}",
+        flush=True,
+    )
 
 def load_config():
     defaults = {
@@ -141,27 +150,30 @@ async def query_device(device_info, args):
     print(f"Address: {mac}")
 
     try:
-        rssi = await get_device_rssi(mac)
-        print(f"RSSI:    {rssi} dBm" if rssi is not None else
-              "RSSI:    Not detected during scan")
+        if args.scan_rssi:
+            rssi = await get_device_rssi(mac)
+            print(f"RSSI:    {rssi} dBm" if rssi is not None else
+                  "RSSI:    Not detected during scan")
+        else:
+            print("RSSI:    Scan skipped.")
 
         print("\nConnecting...")
         await sensor.connect()
         connected = True
         print("Connected.")
 
-        print("\n========== LIVE READINGS ==========")
-        await sensor.get_readings()
+        if args.include_config:
+            print("\n========== DEVICE CONFIGURATION ==========")
+            config = await sensor.collect_config()
 
-        print("\n========== DEVICE CONFIGURATION ==========")
-        config = await sensor.collect_config()
-
-        config_data = (
-            mini_config_to_dict(config)
-            if model_class is WaveMini
-            else plus_config_to_dict(config)
-        )
-        save_device_config(serial, config_data)
+            config_data = (
+                mini_config_to_dict(config)
+                if model_class is WaveMini
+                else plus_config_to_dict(config)
+            )
+            save_device_config(serial, config_data)
+        else:
+            print("\nSkipping device configuration.")
 
         print("\n========== HISTORY ==========")
         if args.full:
@@ -175,11 +187,12 @@ async def query_device(device_info, args):
             print("\n========== ACP HISTORY ==========")
             await sensor.collect_acp()
 
-        return True
+        return True, None
 
     except Exception as error:
-        print(f"\nFAILED: {type(error).__name__}: {error}")
-        return False
+        error_message = f"{type(error).__name__}: {error}"
+        print(f"\nFAILED: {error_message}")
+        return False, error_message
 
     finally:
         if connected:
@@ -208,6 +221,18 @@ async def main():
         "--full",
         action="store_true",
         help="Collect all available history.",
+    )
+
+    parser.add_argument(
+        "--include-config",
+        action="store_true",
+        help="Include device configuration collection.",
+    )
+
+    parser.add_argument(
+        "--scan-rssi",
+        action="store_true",
+        help="Scan for device RSSI before connecting.",
     )
 
     selection = parser.add_mutually_exclusive_group()
@@ -263,21 +288,96 @@ async def main():
     print(f"Enabled devices selected: {len(selected)}")
 
     successful = 0
+    failed_devices = []
 
     for index, device_info in enumerate(selected):
         if index > 0:
             print(f"\nWaiting {DEVICE_CONNECT_DELAY} seconds for Bluetooth...")
             await asyncio.sleep(DEVICE_CONNECT_DELAY)
 
-        print(f"\nQuerying {device_info.get('name')}...")
-        if await query_device(device_info, args):
-            successful += 1
+        device_name = device_info.get("name", device_info.get("serial"))
+        last_error = None
+        timeout_seconds = 300 if args.full else 120
+        print(f"Query timeout: {timeout_seconds}s")
+
+        for attempt in range(1, MAX_DEVICE_ATTEMPTS + 1):
+            print(
+                f"\nQuerying {device_name} "
+                f"(attempt {attempt}/{MAX_DEVICE_ATTEMPTS})..."
+            )
+
+            timeout_seconds = 300 if args.full else 120
+
+            try:
+                success, error = await asyncio.wait_for(
+                    query_device(device_info, args),
+                    timeout=timeout_seconds,
+                )
+            except asyncio.TimeoutError:
+                success = False
+                error = f"TimeoutError: Query timed out after {timeout_seconds} seconds"
+                print(f"\nFAILED: {error}")
+
+            # Emit a structured event for server.js.
+            error_type = (
+                error.split(":", 1)[0]
+                if error and ":" in error
+                else None
+            )
+
+            emit_event({
+                "event": "device_attempt",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "device": device_name,
+                "serial": str(device_info.get("serial")),
+                "model": device_info.get("model"),
+                "model_id": device_info.get("model_id"),
+                "attempt": attempt,
+                "max_attempts": MAX_DEVICE_ATTEMPTS,
+                "success": success,
+                "error_type": error_type,
+                "error": error,
+            })
+
+            if success:
+                successful += 1
+
+                if attempt > 1:
+                    print(f"\n{device_name} recovered on attempt {attempt}.")
+
+                break
+
+            last_error = error
+
+            if attempt < MAX_DEVICE_ATTEMPTS:
+                print(
+                    f"\n{device_name} failed. "
+                    f"Retrying in {DEVICE_RETRY_DELAY} seconds..."
+                )
+                await asyncio.sleep(DEVICE_RETRY_DELAY)
+
+        else:
+            failed_devices.append({
+                "name": device_name,
+                "serial": device_info.get("serial"),
+                "error": last_error,
+            })
 
     print(f"\n{'=' * 55}")
     print("QUERY COMPLETE")
     print(f"{'=' * 55}")
     print(f"Devices successful: {successful}")
-    print(f"Devices failed:     {len(selected) - successful}")
+    print(f"Devices failed:     {len(failed_devices)}")
+
+    if failed_devices:
+        print("\nFAILED DEVICES:")
+
+        for device in failed_devices:
+            print(f"\n  Device: {device['name']}")
+            print(f"  Serial: {device['serial']}")
+            print(f"  Error:  {device['error']}")
+
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
