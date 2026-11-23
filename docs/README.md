@@ -225,3 +225,11 @@ This project builds on earlier community research, independent implementations, 
 Thanks to the authors and contributors whose research and implementations helped make this work possible.
 
 Airthings Decoder is an independent project and is not affiliated with or endorsed by Airthings.
+
+## License
+
+Airthings Decoder is released under the [MIT License](../LICENSE).
+
+This project includes code derived from or adapted from other MIT-licensed work. Original copyright notices and license terms are retained where applicable.
+
+See the `LICENSE` file in the repository for the full license text.
