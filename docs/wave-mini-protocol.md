@@ -1,11 +1,11 @@
-# Airthings Wave Mini BLE Protocol
+**# Airthings Wave Mini BLE Protocol**
 
-**Model:** Airthings Wave Mini  
-**Model ID:** 2920  
-**Implementation:** `WaveMini.py`  
-**Configuration implementation:** `WaveMiniConfig.py`
+**\*\*Model:\*\*** Airthings Wave Mini  
+**\*\*Model ID:\*\*** 2920  
+**\*\*Implementation:\*\*** `WaveMini.py`  
+**\*\*Configuration implementation:\*\*** `WaveMiniConfig.py`
 
-## 1. Overview
+**## 1. Overview**
 
 This document describes the Bluetooth Low Energy (BLE) protocol currently implemented for the Airthings Wave Mini.
 
@@ -17,13 +17,14 @@ It covers:
 - Configuration reads and writes
 - Historical data requests
 - History packet structure and decoding
+- Packet length validation
 - Implementation status and unresolved protocol fields
 
 The Wave Mini is documented independently from the Wave Plus. Similar command bytes or data fields do not necessarily indicate identical packet structures.
 
 Unknown fields are preserved where practical and are not assigned meanings without supporting evidence.
 
-## 2. Device Characteristics
+**## 2. Device Characteristics**
 
 | Characteristic | UUID |
 |---|---|
@@ -32,11 +33,11 @@ Unknown fields are preserved where practical and are not assigned meanings witho
 | ACP | `b42e3ef4-ade7-11e4-89d3-123b93f75cba` |
 | History data | `b42e41c4-ade7-11e4-89d3-123b93f75cba` |
 
-## 3. Live Sensor Data
+**## 3. Live Sensor Data**
 
-The live sensor characteristic is 20 bytes.
+The live sensor characteristic returns a 20-byte packet.
 
-### 3.1 Current Decoder
+**### 3.1 Current Decoder**
 
 The current implementation uses:
 
@@ -55,13 +56,19 @@ The packet is unpacked as:
     voc,
     unused02,
     unused03,
-    unused04
+    unused04,
 ) = struct.unpack(DATA_FORMAT, raw_data)
 ```
 
 This represents six unsigned 16-bit values followed by two unsigned 32-bit values, all little-endian.
 
-### 3.2 Field Interpretation
+The expected packet length is:
+
+- 6 × 2-byte values = 12 bytes
+- 2 × 4-byte values = 8 bytes
+- Total = 20 bytes
+
+**### 3.2 Field Interpretation**
 
 | Field | Conversion | Status |
 |---|---|---|
@@ -74,7 +81,7 @@ This represents six unsigned 16-bit values followed by two unsigned 32-bit value
 | First 32-bit word | Not exposed | Unknown |
 | Second 32-bit word | Not exposed | Unknown |
 
-### 3.3 Alternative Byte Interpretation
+**### 3.3 Alternative Byte Interpretation**
 
 An upstream-style format has also been noted:
 
@@ -88,47 +95,32 @@ The current implementation does not assign meanings to those initial bytes.
 
 Do not change the decoder's field interpretation without validating it against captured packets and device behavior.
 
-## 4. ACP Response
+**## 4. ACP Response**
 
 The Mini ACP response provides additional device information beyond the live sensor characteristic.
 
-The current decoder validates:
+The complete ACP response is exactly **34 bytes**.
 
-- Minimum response length: 28 bytes.
-- First byte must match the configured ACP command (`0x6D`).
+The response consists of:
 
-A 34-byte response has been observed.
+- A 2-byte command/status prefix.
+- A 32-byte payload.
 
-### 4.1 Confirmed Fields
-
-| Full-packet offset | Length | Field | Status |
-|---:|---:|---|---|
-| 7 | 1 byte | `illuminance_raw` | Confirmed field extraction |
-| 22–23 | 2 bytes | `illuminance_lux` | Confirmed measurement |
-| 26–27 | 2 bytes | `battery_mv` | Confirmed measurement |
-
-Current implementation:
-
-```python
-{
-    "valid": True,
-    "illuminance_raw": raw[7],
-    "illuminance_lux": int.from_bytes(raw[22:24], "little"),
-    "battery_mv": int.from_bytes(raw[26:28], "little")
-}
-```
-
-Illuminance and battery are confirmed measurements, not speculative candidates.
-
-### 4.2 ACP Payload Structure
-
-The upstream-style payload interpretation currently noted for the Mini is:
+The payload structure was compared against the Airthings upstream struct format and confirmed to match:
 
 ```python
 struct.unpack("<2L4B2HL4HL", payload)
 ```
 
-This describes:
+**### 4.1 Response Length and Structure**
+
+| Component | Offset | Length |
+|---|---:|---:|
+| Command/status prefix | 0–1 | 2 bytes |
+| Airthings payload | 2–33 | 32 bytes |
+| **Complete ACP response** | **0–33** | **34 bytes** |
+
+The upstream payload format contains:
 
 - Two unsigned 32-bit values
 - Four unsigned 8-bit values
@@ -137,19 +129,78 @@ This describes:
 - Four unsigned 16-bit values
 - One unsigned 32-bit value
 
-The complete semantic mapping of these fields has not yet been established in this document.
+Total payload size: 32 bytes.
 
-The current implementation extracts the confirmed illuminance and battery measurements directly from the response bytes.
+The complete response length is validated explicitly by the current implementation:
 
-Preserve the complete raw response and avoid assigning meanings to other bytes until they are independently characterized.
+```python
+if len(raw) != 34:
+    return {
+        "valid": False,
+        "error": f"Unexpected ACP response length: {len(raw)}",
+    }
+```
 
-**Implementation note:** The current decoder accepts packets of 28 bytes or longer, even though a 34-byte response has been observed. The minimum-length check reflects the highest currently accessed offset; it is not proof that all valid responses are exactly 28 bytes.
+The first response byte is also checked against the expected ACP command (`0x6D`).
 
-## 5. Configuration Protocol
+**### 4.2 Confirmed Fields**
+
+The current implementation decodes the payload using:
+
+```python
+values = struct.unpack("<2L4B2HL4HL", raw[2:])
+```
+
+The confirmed fields are:
+
+| Field | Source | Status |
+|---|---|---|
+| BLE chip identifier | `values[1]` | Confirmed extraction |
+| Subsystem identifier | `values[8]` | Confirmed extraction |
+| Illuminance | `raw[22:24]` | Confirmed measurement, lux |
+| Battery voltage | `values[11]` | Confirmed measurement, millivolts |
+
+Battery voltage is also converted to volts:
+
+```python
+battery_voltage_v = battery_mv / 1000.0
+```
+
+The decoder returns:
+
+```python
+{
+    "valid": True,
+    "airthingschip": {
+        "ble": values[1],
+        "sub": values[8],
+    },
+    "illuminance_lux": illuminance_lux,
+    "battery_mv": battery_mv,
+    "battery_voltage_v": battery_mv / 1000.0,
+    "raw_hex": raw.hex(" "),
+}
+```
+
+Illuminance and battery are confirmed measurements, not speculative candidates.
+
+The complete raw response is retained as hexadecimal data.
+
+**### 4.3 ACP Field Interpretation**
+
+The struct format establishes the layout and size of the 32-byte payload. It does not, by itself, establish the meaning of every field.
+
+The current implementation exposes the fields whose extraction and interpretation have been established.
+
+Other fields remain unclassified and should not be assigned meanings without independent evidence.
+
+**\*\*Implementation note:\*\*** The previous decoder used a 28-byte minimum-length check because the fields being extracted at that time did not require the complete payload. That was not the confirmed protocol size. The current implementation correctly enforces an exact 34-byte response and decodes the complete 32-byte payload.
+
+**## 5. Configuration Protocol**
 
 The Wave Mini supports configuration reads and writes.
 
-### 5.1 Commands
+**### 5.1 Commands**
 
 | Command | Operation |
 |---|---|
@@ -160,9 +211,9 @@ Configuration thresholds use little-endian encoding for multi-byte values.
 
 The current configuration implementation is in `WaveMiniConfig.py`.
 
-### 5.2 Read Response Structure
+**### 5.2 Read Response Structure**
 
-The current decoder expects a minimum 14-byte response.
+The captured configuration response is 14 bytes.
 
 | Offset | Length | Field | Interpretation |
 |---:|---:|---|---|
@@ -174,11 +225,12 @@ The current decoder expects a minimum 14-byte response.
 | 9 | 1 byte | Humidity poor-to-fair | Percentage threshold |
 | 10–11 | 2 bytes | VOC low | Unsigned 16-bit, little-endian |
 | 12–13 | 2 bytes | VOC high | Unsigned 16-bit, little-endian |
-| 14+ | Variable | Response trailer | Preserved if present |
 
 The four-byte prefix is retained by the implementation so that configuration writes can reproduce it without assigning an unsupported meaning to those bytes.
 
-### 5.3 Captured Configuration Example
+The 14-byte length is an observed response length. It should not be treated as an established maximum or exact requirement for every possible configuration response.
+
+**### 5.3 Captured Configuration Example**
 
 Captured response after setting VOC thresholds to 275 / 2500:
 
@@ -205,7 +257,7 @@ VOC values are decoded as unsigned 16-bit little-endian integers:
 C4 09 = 2500
 ```
 
-### 5.4 Humidity Thresholds
+**### 5.4 Humidity Thresholds**
 
 The four humidity values define transitions between five displayed air-quality bands.
 
@@ -231,7 +283,7 @@ All values must be between 0 and 100.
 
 These are configuration transition points, not direct humidity measurements.
 
-### 5.5 Configuration Writes
+**### 5.5 Configuration Writes**
 
 A write packet is constructed using:
 
@@ -259,7 +311,7 @@ Validation currently enforces:
 
 A configuration write should be followed by a read to verify that the device accepted and persisted the updated values.
 
-### 5.6 Configuration Implementation
+**### 5.6 Configuration Implementation**
 
 `WaveMiniConfig.py` provides:
 
@@ -280,19 +332,19 @@ CONFIG_FORMAT = "<4B2H"
 
 This represents four unsigned bytes followed by two unsigned 16-bit little-endian values.
 
-### 5.7 Unknown Configuration Fields
+**### 5.7 Unknown Configuration Fields**
 
 | Field | Current understanding |
 |---|---|
 | Four-byte prefix | Preserved across writes; meaning unknown |
 | Temperature thresholds | Not decoded |
-| Optional response trailer | Preserved; meaning unknown |
+| Optional response trailer | Not established |
 
 Do not discard unknown bytes during a read-modify-write operation.
 
-## 6. History Protocol
+**## 6. History Protocol**
 
-### 6.1 Request Parameters
+**### 6.1 Request Parameters**
 
 | Property | Value |
 |---|---:|
@@ -305,13 +357,13 @@ Do not discard unknown bytes during a read-modify-write operation.
 | Mode | 2 |
 | `HOURS` field | 168 |
 
-The `HOURS` value of 168 was initially borrowed from the Wave Plus implementation as a baseline for Mini history requests.
+The `HOURS` value of 168 is a protocol field whose purpose has not been fully established for the Mini.
 
-Testing has not demonstrated an observable effect from changing or using this value. Its purpose and significance in the Mini protocol remain unverified.
+Routine collection uses three packets. Full-history collection requests up to 5000 packets.
 
-It should therefore be treated as an experimental request parameter, not an established Mini protocol requirement.
+A full-history request can cover approximately 208 days at one packet per hour. Requests beyond available history may produce empty notifications.
 
-### 6.2 Request Construction
+**### 6.2 Request Construction**
 
 The Mini request is built as:
 
@@ -322,19 +374,25 @@ struct.pack(
     self.MODE,
     requested_blocks - 1,
     self.HOURS,
-    0
+    0,
 )
 ```
 
-The fields are little-endian.
+The request fields are:
 
-The current implementation uses mode 2. The `HOURS` field is set to 168, initially borrowed from the Wave Plus implementation as a testing baseline. Its effect on Mini history retrieval has not been established.
+| Field | Value or meaning |
+|---|---|
+| Command | `0x01` |
+| Mode | `2` |
+| Requested packet count | Requested blocks minus one |
+| Hours | `168` |
+| Final field | `0` |
 
-Routine collection uses a small packet count. Full collection requests up to 5000 packets.
+The request uses little-endian encoding.
 
-Packets beyond available history may be returned as empty notifications.
+The `HOURS` field is retained as an implementation parameter. Its exact role in the Mini history protocol remains unresolved.
 
-### 6.3 Command Acknowledgement
+**### 6.3 Command Acknowledgement**
 
 The Mini handler reads the reported packet count from the final two bytes using big-endian order:
 
@@ -344,9 +402,9 @@ int.from_bytes(data[-2:], "big")
 
 A successful response begins with command `0x01` and status `0x00`.
 
-The response count may be smaller than the requested count. The implementation treats a valid count no greater than the requested amount as device confirmation of the available transfer.
+The response count may be smaller than the requested count. The implementation treats a valid count no greater than the requested count as device confirmation of the available transfer.
 
-### 6.4 Packet Validation
+**### 6.4 Packet Validation**
 
 A history packet is accepted when:
 
@@ -355,7 +413,7 @@ A history packet is accepted when:
 
 The current implementation does not reject a packet merely because its block ID is zero.
 
-### 6.5 Block Identity
+**### 6.5 Block Identity**
 
 The block ID is at byte offset 0.
 
@@ -369,9 +427,9 @@ The deduplication identity is:
 
 The timestamp is required because block IDs can wrap.
 
-## 7. History Packet Layout
+**## 7. History Packet Layout**
 
-The Mini history packet is 205 bytes.
+The Mini history packet is exactly 205 bytes.
 
 | Offset | Size | Interpretation |
 |---:|---:|---|
@@ -383,7 +441,7 @@ The Mini history packet is 205 bytes.
 | 24 | 1 byte | Header status |
 | 25 onward | 15 bytes × record count | Sample records |
 
-### 7.1 Individual Record Layout
+**### 7.1 Individual Record Layout**
 
 Each record is 15 bytes.
 
@@ -399,7 +457,7 @@ Each record is 15 bytes.
 
 The five 16-bit values are little-endian.
 
-### 7.2 Conversions
+**### 7.2 Conversions**
 
 - Temperature: `temp_raw / 100 - 273.15` °C
 - Pressure: `pressure_raw / 50` hPa
@@ -408,7 +466,7 @@ The five 16-bit values are little-endian.
 
 The flag, unknown value, and counter are retained in decoded records. Their meanings should not be inferred without additional evidence.
 
-### 7.3 Timestamps
+**### 7.3 Timestamps**
 
 The block timestamp is interpreted as a Unix timestamp.
 
@@ -422,7 +480,7 @@ The implementation exposes both Unix timestamps and UTC ISO-8601 strings.
 
 This five-minute spacing is the current decoder's timestamp model and should be checked against additional captured blocks if unusual record counts or partial blocks are encountered.
 
-## 8. History Collection
+**## 8. History Collection**
 
 The Mini collector supports:
 
@@ -432,13 +490,37 @@ The Mini collector supports:
 - Device acknowledgement handling.
 - Packet validation and deduplication.
 - Model-specific block decoding.
-- Persistent merging through HistoryStore.
+- Persistent merging through `HistoryStore`.
 
 The collector treats device confirmation as completion even if fewer packets were available than requested.
 
 Empty notifications may be returned when the full-history request exceeds the available history.
 
-## 9. Implementation Status
+**## 9. Packet Length Validation**
+
+Packet lengths have been checked against captured BLE responses and the structures used by the implementation.
+
+| Packet type | Length | Validation |
+|---|---:|---|
+| Live sensor | 20 bytes | Matches the current decoder structure |
+| ACP payload | 32 bytes | Matches Airthings' upstream struct format |
+| Complete ACP response | 34 bytes | Exact length enforced by decoder |
+| Configuration response | 14 bytes observed | Captured response; decoder accepts the configuration structure |
+| History packet | 205 bytes | Exact length enforced by decoder |
+
+The ACP payload length is calculated from:
+
+```python
+struct.unpack("<2L4B2HL4HL", payload)
+```
+
+The resulting size is 32 bytes. Including the two-byte ACP prefix produces the complete 34-byte response.
+
+History packet validation was tested against physical device responses. Both three-block and five-block transfers were successfully received and validated, with no short packets, long packets, or invalid record counts.
+
+Observed packet lengths should be distinguished from decoder minimum-length requirements. The current ACP decoder enforces the complete 34-byte response, rather than the earlier 28-byte minimum check.
+
+**## 10. Implementation Status**
 
 | Feature | Status |
 |---|---|
@@ -448,9 +530,12 @@ Empty notifications may be returned when the full-history request exceeds the av
 | Live humidity decoding | Implemented |
 | Live VOC decoding | Implemented |
 | ACP response collection | Implemented |
-| ACP illuminance raw | Confirmed |
-| ACP illuminance lux | Confirmed |
-| ACP battery millivolts | Confirmed |
+| ACP response length validation | Implemented; exactly 34 bytes |
+| ACP payload structure | Confirmed against Airthings struct format |
+| ACP BLE chip extraction | Implemented |
+| ACP subsystem extraction | Implemented |
+| ACP illuminance | Confirmed measurement |
+| ACP battery voltage | Confirmed measurement |
 | Configuration read | Implemented |
 | Configuration write | Implemented |
 | Configuration readback verification | Supported by configuration flow |
@@ -464,12 +549,12 @@ Empty notifications may be returned when the full-history request exceeds the av
 | History block identity | Implemented |
 | Unknown header/record fields | Preserved; meanings unresolved |
 
-## 10. Open Questions
+**## 11. Open Questions**
 
 1. What do the initial live sensor bytes represent?
 2. What are the meanings of the remaining live sensor fields?
-3. What is the complete semantic layout of the 34-byte ACP response?
-4. Does the Mini history request's HOURS field have any effect on history retrieval, or is it ignored by the device?
+3. What is the complete semantic mapping of the 32-byte ACP payload?
+4. Does the Mini history request's `HOURS` field have any effect on history retrieval, or is it ignored by the device?
 5. What do the history header fields represent?
 6. What do the record flag, unknown word, and counter represent?
 7. Are timestamps always aligned to the block start plus five-minute intervals?
@@ -478,7 +563,7 @@ Empty notifications may be returned when the full-history request exceeds the av
 10. What is the meaning of any configuration response trailer?
 11. Are the observed packet layouts consistent across Mini firmware revisions?
 
-## 11. Research and Validation Guidelines
+**## 12. Research and Validation Guidelines**
 
 When investigating additional protocol fields:
 

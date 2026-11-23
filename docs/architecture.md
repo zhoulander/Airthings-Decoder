@@ -11,51 +11,71 @@ The project has two primary user-facing interfaces:
 - **Airthings Dashboard:** A locally hosted web dashboard designed to provide an Airthings-style view of device measurements, historical trends, device comparisons, outdoor conditions, and collection status. It also manages automatic polling and manual collection jobs.
 - **Airthings Local:** A separate custom Home Assistant integration that retrieves stored device and history data through AirthingsAPI.
 
-The overall system consists of device discovery, BLE collection, model-specific decoding, persistent storage, a dashboard backend, and a separate read-only API.
+The system is composed of several distinct components:
+
+- Device discovery and enrollment.
+- Shared BLE communication and device-specific protocol decoding.
+- Live measurement and historical data collection.
+- Persistent sensor and ACP history storage.
+- A read-only HTTP API for stored data.
+- A dashboard backend responsible for collection management and frontend services.
+- A Home Assistant integration that consumes the local API.
+
+The components are separated so that device communication, persistent storage, data access, and user-facing applications can operate independently.
 
 ## System architecture
 
 ```text
-                    Airthings Wave devices
-                             |
-                      Bluetooth LE
-                             |
-                +------------+------------+
-                |                         |
-             FindWave                 QueryWave
-                |                         |
-          Device discovery          Device querying
-          Model identification     Live measurements
-          Registry updates         Configuration
-                |                  History collection
-                |                  Mini ACP collection
-                |                         |
-                v                         v
-                 +-----------------------+
-                             |
-                       Model classes
-                       WaveGeneric
-                       WaveMini
-                       WavePlus
-                             |
-                       HistoryStore
-                             |
-                    Local persistent data
-                    devices.json
-                    history/*.json
-                             |
-                +------------+------------+
-                |                         |
-          dashboard/server.js       AirthingsAPI.py
-                |                         |
-          Dashboard backend          Read-only HTTP API
-                |                         |
-          Local Web Dashboard        Airthings Local
+                     Airthings Wave devices
+                              |
+                       Bluetooth LE
+                              |
+                 +------------+------------+
+                 |                         |
+              FindWave                 QueryWave
+                 |                         |
+           Device discovery          Device querying
+           Model identification     Live measurements
+           Registry updates         Configuration
+                                    History collection
+                                    Mini ACP collection
                                           |
-                                    Home Assistant
+                                          v
+                                WaveGeneric / Models
+                                          |
+                                          v
+                                    HistoryStore
+                                          |
+                                          v
+                                Local persistent data
+                                devices.json
+                                history/
+                                          |
+                                          v
+                                    AirthingsAPI
+                                     (FastAPI)
+                                          |
+                            +-------------+-------------+
+                            |                           |
+                            v                           v
+                     dashboard/server.js        Airthings Local
+                     (Node.js backend)           (Home Assistant)
+                            |
+                            v
+                    Dashboard Frontend
 ```
 
-The dashboard and AirthingsAPI are separate consumers of the Decoder's locally stored data. The dashboard backend additionally manages the collection process by launching QueryWave.
+The main data flow is:
+
+1. FindWave discovers supported devices and maintains the device registry.
+2. QueryWave connects to registered devices and performs collection.
+3. Shared and model-specific device implementations handle BLE communication and decoding.
+4. HistoryStore manages persistent sensor and ACP history.
+5. AirthingsAPI exposes stored data through a read-only HTTP interface.
+6. The dashboard backend consumes AirthingsAPI and manages collection jobs.
+7. Airthings Local consumes AirthingsAPI independently of the dashboard.
+
+The dashboard backend additionally manages the collection process by launching QueryWave as a separate Python process.
 
 FindWave is a separate discovery utility. It is used to identify devices and populate the device registry; it is not part of the dashboard's recurring polling scheduler.
 
@@ -107,11 +127,11 @@ QueryWave supports:
 
 The dashboard launches QueryWave as a separate Python process. It supplies the history window and, when appropriate, a device serial number or full-history flag.
 
-QueryWave uses the shared device classes and HistoryStore rather than implementing model-specific BLE packet handling itself.
+QueryWave uses the shared device classes and HistoryStore rather than implementing model-specific BLE packet handling or persistent history management itself.
 
 ### WaveGeneric, WaveMini and WavePlus — Device implementations
 
-`WaveGeneric` contains shared BLE communication and collection infrastructure.
+`WaveGeneric.py` contains shared BLE communication and collection infrastructure.
 
 The model-specific implementations provide the protocol behavior required by each device.
 
@@ -120,33 +140,90 @@ The model-specific implementations provide the protocol behavior required by eac
 
 The two devices share common infrastructure, but their model-specific packet layouts and protocol behavior remain separate.
 
-### HistoryStore — Persistent history
+WaveGeneric provides common operations while delegating device-specific decoding and historical retrieval behavior to the appropriate model implementation.
+
+### HistoryStore.py — Persistent history
 
 HistoryStore manages the local persistence of collected historical data.
 
 Its responsibilities include:
 
-- Maintaining per-device history.
+- Maintaining per-device sensor history.
+- Maintaining per-device ACP history.
 - Merging newly collected history with previously stored data.
-- Deduplicating blocks and readings.
+- Deduplicating historical blocks and readings.
 - Retaining relevant device and retrieval metadata.
 - Providing a consistent stored representation for downstream consumers.
 
 History is stored under the project's `history/` directory, with device-specific filenames based on model ID and serial number.
 
-The dashboard and AirthingsAPI read these stored files rather than independently communicating with the BLE devices.
+The primary storage formats are:
+
+| Data | Storage format |
+|---|---|
+| Sensor history | JSON |
+| ACP responses | JSON Lines (JSONL) |
+
+HistoryStore is the owner of persistent history. Other components should use its functionality for writing collected history rather than implementing their own persistence logic.
+
+The dashboard backend and AirthingsAPI consume stored data without independently managing history persistence.
+
+### AirthingsAPI.py — Read-only data API
+
+AirthingsAPI is a separate, local, read-only FastAPI service.
+
+It exposes locally stored device information and historical data to applications that consume Airthings Decoder data.
+
+Its primary consumers are:
+
+- Airthings Local, the Home Assistant integration.
+- `dashboard/server.js`, the dashboard backend.
+
+Its responsibilities include:
+
+- Listing enabled registered devices.
+- Returning device details.
+- Serving individual sensor history.
+- Returning the latest valid sensor reading.
+- Serving historical blocks.
+- Exposing historical retrieval metadata.
+- Serving stored ACP responses.
+- Supporting timestamp filtering and pagination where applicable.
+
+AirthingsAPI reads `devices.json` and the persistent history maintained by HistoryStore. It does not modify these files.
+
+AirthingsAPI does not:
+
+- Connect to BLE devices.
+- Discover Airthings sensors.
+- Run QueryWave.
+- Schedule history collection.
+- Decode sensor or configuration packets.
+- Manage dashboard jobs.
+- Modify stored history.
+
+It provides a shared read-only data interface, allowing the dashboard and Home Assistant integration to consume the same stored data without independently implementing history-file access.
+
+The API's HTTP contract is documented in `api.md`.
 
 ### dashboard/server.js — Dashboard backend and collection manager
 
 The dashboard backend is a Node.js HTTP server that serves the local web interface and provides the dashboard's own API.
 
-Its primary purpose is to make collected Airthings data accessible through a locally hosted interface that resembles the experience of the Airthings dashboard, while keeping data collection and storage local.
+Its primary purpose is to provide a locally hosted Airthings-style dashboard while keeping device communication and data collection independent of the frontend.
 
-It serves static frontend files from `dashboard/public/` and exposes backend functionality through `/api/` routes.
+It serves static frontend files from `dashboard/public/` and exposes dashboard-specific functionality through `/api/` routes.
+
+The dashboard backend has two main responsibilities:
+
+1. Managing device collection and dashboard operations.
+2. Retrieving stored data through AirthingsAPI and preparing it for the frontend.
 
 #### Dashboard data and visualization
 
-The backend reads the device registry and stored history files directly.
+The dashboard backend consumes stored sensor history and ACP data through AirthingsAPI rather than reading history files directly.
+
+It continues to read and write `devices.json` for dashboard device management, including device names and enabled status.
 
 It provides the frontend with:
 
@@ -159,9 +236,13 @@ It provides the frontend with:
 - Collection status and job information.
 - Outdoor weather and air-quality conditions.
 
-History records are normalized before being provided to the dashboard. The backend supports stored history represented as arrays, record collections, or blocks containing records.
+The backend retrieves stored history through AirthingsAPI, including timestamp-filtered history requests for dashboard comparisons.
 
-Individual sample timestamps are preferred over block timestamps. The backend also standardizes timestamp fields and sorts records chronologically.
+This allows the dashboard to request only the relevant measurement period instead of repeatedly loading the complete history dataset.
+
+The backend may normalize and prepare API records for frontend consumption, but persistent history ownership remains with HistoryStore.
+
+The dashboard exposes its own API routes for frontend operations. These routes are separate from the endpoints provided by AirthingsAPI.
 
 #### Automatic history polling
 
@@ -222,6 +303,8 @@ These changes are written back to `devices.json`.
 
 This allows the user to manage the registered device list without manually editing the registry file.
 
+Device registry management remains a dashboard responsibility rather than an AirthingsAPI responsibility.
+
 #### Outdoor conditions
 
 The dashboard also provides an outdoor weather and air-quality panel.
@@ -249,44 +332,25 @@ Settings include:
 
 This configuration is distinct from the root-level `server_config.json` used by QueryWave for its own collection settings, including RSSI scan timeout and inter-device connection delay.
 
-### AirthingsAPI.py — Home Assistant data API
-
-AirthingsAPI is a separate, local, read-only FastAPI service.
-
-Its primary purpose is to provide an HTTP endpoint for the **Airthings Local Home Assistant integration**.
-
-It reads the device registry and persistent history files created by Airthings Decoder and exposes the stored information through HTTP endpoints.
-
-Its responsibilities include:
-
-- Listing enabled registered devices.
-- Reporting whether history files exist.
-- Serving stored historical measurements.
-- Supporting timestamp filtering.
-- Supporting pagination and ascending or descending ordering.
-
-AirthingsAPI does not:
-
-- Connect to BLE devices.
-- Discover Airthings sensors.
-- Run QueryWave.
-- Schedule history collection.
-- Decode sensor or configuration packets.
-- Modify stored history.
-
-It is a read-only data-serving layer, separate from the dashboard backend.
-
-The dashboard's Node.js API and AirthingsAPI are independent HTTP interfaces. They should not be treated as interchangeable or as the same API.
-
 ### Airthings Local — Home Assistant integration
 
 Airthings Local is a separate custom Home Assistant integration.
 
 It retrieves device and historical data from AirthingsAPI and exposes that information to Home Assistant.
 
+Its responsibilities include:
+
+- Creating and managing Home Assistant entities.
+- Retrieving current device data.
+- Exposing supported sensor measurements.
+- Integrating historical measurements where supported.
+- Managing Home Assistant-specific entity and statistics behavior.
+
 The integration depends on a running local AirthingsAPI service and the data collected by Airthings Decoder.
 
-The API contract is documented in `api.md`. The Airthings Local project documents the Home Assistant integration itself.
+Home Assistant does not need to establish its own BLE connection to retrieve each sensor update.
+
+The integration's documentation should describe its setup and Home Assistant behavior. The Decoder's `api.md` documents the HTTP interface it consumes.
 
 ## Data flow
 
@@ -314,49 +378,64 @@ The API contract is documented in `api.md`. The Airthings Local project document
 1. The Node.js dashboard server starts.
 2. Its scheduler queues an initial collection job.
 3. The server launches QueryWave as a child process.
-4. QueryWave collects data and updates local storage.
-5. The dashboard backend reads the updated registry and history files.
-6. The frontend displays current readings, historical trends, comparisons, outdoor conditions, and collection status.
-7. Subsequent collection jobs are queued according to the configured polling interval or user actions.
+4. QueryWave collects data and updates the local device registry and history storage.
+5. The dashboard backend retrieves stored sensor history and ACP data through AirthingsAPI.
+6. The backend prepares the data for its frontend routes.
+7. The frontend displays current readings, historical trends, comparisons, outdoor conditions, and collection status.
+8. Subsequent collection jobs are queued according to the configured polling interval or user actions.
+
+The dashboard backend does not directly manage the persistent history files.
 
 ### Home Assistant operation
 
-1. AirthingsAPI reads the stored device and history data.
-2. It exposes the data through its local HTTP endpoints.
-3. Airthings Local requests the API data.
-4. The integration exposes the information as Home Assistant entities and associated history.
+1. QueryWave collects device data and HistoryStore persists it.
+2. AirthingsAPI reads the stored device and history data.
+3. Airthings Local requests data through the API.
+4. The integration exposes the supported information as Home Assistant entities and associated history.
+
+The Home Assistant data flow is independent of the dashboard frontend and its Node.js API.
 
 ## Storage and configuration
 
 | File or directory | Purpose |
 |---|---|
 | `devices.json` | Device registry, enabled status, names, hardware metadata, and decoded configuration |
-| `history/` | Persistent per-device history and ACP data |
+| `history/` | Persistent per-device sensor history and ACP data |
 | `server_config.json` | QueryWave collection settings |
 | `dashboard/server_config.json` | Dashboard port, polling interval, job delay, and outdoor location |
 | `dashboard/public/` | Dashboard frontend assets |
 | `.venv/` | Python virtual environment used by the dashboard to launch QueryWave |
 
-The dashboard and AirthingsAPI both read the same underlying device and history storage.
+The components have distinct responsibilities for these files:
+
+- FindWave manages device discovery and registry enrollment.
+- QueryWave updates device information as part of collection.
+- HistoryStore manages persistent history.
+- AirthingsAPI reads the registry and stored history.
+- `server.js` reads and updates dashboard-managed device settings and consumes stored history through AirthingsAPI.
 
 ## Design principles
 
 - Device communication and data collection remain local.
 - The dashboard provides a local Airthings-style user experience without requiring the Airthings cloud dashboard.
 - Dashboard polling and manual collection use QueryWave rather than duplicating BLE logic in Node.js.
-- The Home Assistant API remains a separate read-only service.
 - Shared BLE mechanics belong in `WaveGeneric`.
 - Model-specific protocol structures belong in their corresponding device implementations.
 - HistoryStore owns persistent history merging and deduplication.
+- AirthingsAPI provides a shared, read-only interface to stored data.
+- The dashboard backend and Home Assistant integration consume the same underlying stored data through AirthingsAPI.
+- The dashboard backend retains responsibility for collection scheduling, job management, and dashboard-specific operations.
 - Raw packet data should be retained where practical to support future analysis.
 - Unknown protocol fields remain unclassified until evidence supports an interpretation.
 - The dashboard API and Home Assistant API have separate responsibilities and documentation.
 
 ## Documentation boundaries
 
+- `development.md` describes source layout, component responsibilities, and development workflow.
 - `protocol-methodology.md` describes the reverse-engineering approach and evidence standards.
+- `protocol-comparison.md` describes shared protocol behavior and differences between supported devices.
 - `wave-mini-protocol.md` and `wave-plus-protocol.md` describe device-specific protocol behavior.
 - `history-format.md` describes shared history collection, storage, timestamps, and deduplication.
-- `api.md` documents the HTTP API consumed by Airthings Local.
+- `api.md` documents the HTTP API consumed by Airthings Local and the dashboard backend.
 - The Airthings Local repository documents the Home Assistant integration.
 - Dashboard-specific routes, settings, and frontend behavior belong in dashboard documentation or the dashboard source documentation.

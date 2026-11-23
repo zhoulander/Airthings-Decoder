@@ -2,13 +2,13 @@
 
 ## 1. Purpose
 
-AirthingsAPI is the local HTTP API developed primarily to provide data to the **Airthings Local Home Assistant integration**.
+AirthingsAPI is a local, read-only HTTP API developed to expose data collected by Airthings Decoder.
 
-It acts as the bridge between Airthings Decoder, which handles BLE communication, sensor decoding, history collection and local storage, and Home Assistant, which consumes that data through Airthings Local.
+It provides a structured interface to locally stored device information, sensor history, historical retrieval metadata, and ACP responses.
 
-AirthingsAPI is a separate, read-only FastAPI service. It exposes locally stored device information and historical measurements through HTTP endpoints that Airthings Local can access.
+The API is implemented as a separate FastAPI service. It does not communicate directly with Airthings devices or perform data collection. Instead, it reads the device registry and persistent history maintained by Airthings Decoder.
 
-Although designed primarily for Airthings Local, the API can also be used by other local applications that need access to the collected Airthings data.
+Its primary consumer is the Airthings Local Home Assistant integration. Other local applications, including the Airthings Decoder dashboard server, can also consume the API.
 
 AirthingsAPI does not:
 
@@ -17,7 +17,8 @@ AirthingsAPI does not:
 - Decode BLE packets.
 - Request device history.
 - Collect sensor measurements.
-- Replace HistoryStore.
+- Write or modify stored history.
+- Manage device configuration.
 - Provide the Home Assistant integration itself.
 
 Those responsibilities belong to Airthings Decoder or its consumers.
@@ -27,26 +28,48 @@ Those responsibilities belong to Airthings Decoder or its consumers.
 ```text
 Wave Mini / Wave Plus
         |
-        | BLE
+        | Bluetooth LE
         v
-Airthings Decoder
+WaveGeneric / Device Models
         |
-        | devices.json
-        | history/*.json
+        | Decoded measurements
+        | Historical retrieval
+        v
+HistoryStore.py
+        |
+        | Persistent storage
+        v
+devices.json + history/
+        |
         v
 AirthingsAPI (FastAPI)
         |
         | Local HTTP API
-        v
-Airthings Local (Home Assistant integration)
         |
-        v
-Home Assistant
+        +----------------------+
+        |                      |
+        v                      v
+Airthings Local          Dashboard Server
+(Home Assistant)         (server.js)
+        |                      |
+        v                      v
+Home Assistant           Dashboard Frontend
 ```
 
-Airthings Decoder owns device communication, decoding, collection, and persistent history storage.
+Responsibilities are separated as follows:
 
-AirthingsAPI provides read-only access to the stored information. It does not independently communicate with Airthings hardware.
+| Component | Responsibility |
+|---|---|
+| Device model classes | Device-specific BLE behavior and decoding |
+| `WaveGeneric.py` | Shared BLE transport and generic device operations |
+| `HistoryStore.py` | Persistent sensor history and ACP history |
+| `devices.json` | Device registry and configuration |
+| `AirthingsAPI.py` | Read-only HTTP access to stored data |
+| `server.js` | Dashboard server, device management, scheduling, and dashboard-specific API |
+| Dashboard frontend | Visualization and interaction |
+| Airthings Local | Home Assistant entities and historical data integration |
+
+AirthingsAPI is the boundary between persistent Decoder data and applications that consume it.
 
 ## 3. Data Sources
 
@@ -54,27 +77,20 @@ The API reads files relative to the directory containing `AirthingsAPI.py`.
 
 | File or directory | Purpose |
 |---|---|
-| `devices.json` | Configured device information |
-| `history/` | Persisted device history |
-| `history/{model_id}_{serial}.json` | Individual device history |
+| `devices.json` | Configured device registry |
+| `history/` | Persisted device data |
+| `history/{model_id}_{serial}.json` | Sensor history for an individual device |
+| `history/{model_id}_{serial}_acp.json` | ACP response history for an individual device |
 
-History filenames are constructed using:
+Sensor history is stored as JSON. ACP history is stored as JSON Lines (JSONL), with each line representing an individual response.
 
-```python
-f"{device['model_id']}_{device['serial']}.json"
-```
+The API uses the device registry to identify configured devices and locate their associated history files.
 
-Only devices with:
+Device serial numbers are treated as strings to preserve leading zeros.
 
-```json
-{
-  "enabled": true
-}
-```
+Devices without an explicit `enabled` field are treated as enabled. Devices explicitly configured with `enabled: false` are excluded from API access.
 
-are exposed through the API.
-
-Disabled devices are excluded from device listings and cannot be queried through the history endpoint.
+The API does not modify these files.
 
 ## 4. API Information
 
@@ -82,7 +98,6 @@ Disabled devices are excluded from device listings and cannot be queried through
 |---|---|
 | Framework | FastAPI |
 | Server | Uvicorn |
-| API version | 0.5.0 |
 | Application title | Airthings API |
 | Default bind address | `0.0.0.0` |
 | Default port | `8000` |
@@ -90,21 +105,26 @@ Disabled devices are excluded from device listings and cannot be queried through
 | Data access | Read-only |
 | CORS configuration | No explicit CORS middleware configured |
 
-The API is intended for use on a trusted local network.
+The API is intended for trusted local-network use.
 
-**Security note:** The application currently has no authentication or authorization layer. Binding to `0.0.0.0` makes the service listen on all available network interfaces. Network access should therefore be restricted appropriately using firewall rules or other network controls.
+**Security note:** The service currently has no authentication or authorization layer. Binding to `0.0.0.0` makes it listen on all available network interfaces. Access should be restricted through appropriate firewall and network controls.
 
 ## 5. HTTP Endpoints
 
-The current implementation exposes three GET endpoints.
+The current implementation exposes the following GET endpoints.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/health` | API health check |
 | GET | `/api/devices` | List enabled devices |
-| GET | `/api/devices/{serial}/history` | Retrieve stored device history |
+| GET | `/api/devices/{serial}` | Retrieve device information |
+| GET | `/api/devices/{serial}/history` | Retrieve individual sensor history records |
+| GET | `/api/devices/{serial}/latest` | Retrieve the latest valid sensor reading |
+| GET | `/api/devices/{serial}/blocks` | Retrieve historical block data |
+| GET | `/api/devices/{serial}/retrieval` | Retrieve historical retrieval metadata |
+| GET | `/api/devices/{serial}/acp` | Retrieve stored ACP responses |
 
-There are currently no separate device-detail or latest-readings endpoints.
+All endpoints are read-only. No API endpoint initiates BLE communication or changes persistent data.
 
 ### 5.1 Health Check
 
@@ -114,20 +134,9 @@ There are currently no separate device-detail or latest-readings endpoints.
 GET /health
 ```
 
-Returns a basic API health response and current UTC timestamp.
+Returns a basic health response and the current UTC timestamp.
 
-Example:
-
-```json
-{
-  "status": "ok",
-  "timestamp": "2026-11-21T23:00:00+00:00"
-}
-```
-
-The timestamp is generated when the request is handled.
-
-This endpoint confirms that the API application is responding. It does not verify that every configured device has history available or that the Decoder is actively collecting data.
+This endpoint confirms that the API application is responding. It does not verify that every device has stored history or that BLE collection is operating.
 
 ### 5.2 List Devices
 
@@ -137,46 +146,31 @@ This endpoint confirms that the API application is responding. It does not verif
 GET /api/devices
 ```
 
-Returns all enabled devices configured in `devices.json`.
+Returns configured, enabled devices.
 
-Example:
+The response includes device identification and information about the availability of associated stored data.
 
-```json
-{
-  "devices": [
-    {
-      "serial": "008654",
-      "name": "Living Room",
-      "model": "Wave Plus",
-      "model_id": 2930,
-      "history_available": true
-    },
-    {
-      "serial": "123456",
-      "name": "Bedroom",
-      "model": "Wave Mini",
-      "model_id": 2920,
-      "history_available": false
-    }
-  ]
-}
+Device serial numbers are returned as strings.
+
+The registry is the source of device configuration. The presence of a device in the response does not guarantee that it has valid history records.
+
+### 5.3 Device Details
+
+**Endpoint:**
+
+```http
+GET /api/devices/{serial}
 ```
 
-Fields:
+Returns information for a specific configured device.
 
-| Field | Description |
-|---|---|
-| `serial` | Device serial number |
-| `name` | Configured device name, falling back to model name |
-| `model` | Device model name |
-| `model_id` | Numeric Airthings model identifier |
-| `history_available` | Whether the corresponding history file exists |
+The serial number is matched as a string, preserving leading zeros.
 
-`history_available` indicates file existence only. It does not guarantee that the file contains records.
+This endpoint provides device-level information, including configured identification details and available stored-data information.
 
-Disabled devices are omitted.
+It does not retrieve or return the complete sensor history.
 
-### 5.3 Retrieve Device History
+### 5.4 Sensor History
 
 **Endpoint:**
 
@@ -184,31 +178,29 @@ Disabled devices are omitted.
 GET /api/devices/{serial}/history
 ```
 
-Returns stored historical measurements for a configured device.
+Returns individual timestamped sensor measurements stored for the specified device.
 
 The endpoint supports timestamp filtering, pagination, and ascending or descending ordering.
 
-#### Path Parameter
+**Path parameter**
 
 | Parameter | Required | Description |
 |---|---|---|
 | `serial` | Yes | Device serial number |
 
-Serial matching is performed using string comparison.
+**Query parameters**
 
-#### Query Parameters
+| Parameter | Default | Description |
+|---|---:|---|
+| `start` | None | Inclusive lower timestamp boundary |
+| `end` | None | Exclusive upper timestamp boundary |
+| `limit` | 1000 | Maximum records returned (1–10000) |
+| `offset` | 0 | Number of filtered records to skip |
+| `order` | `asc` | Timestamp ordering: `asc` or `desc` |
 
-| Parameter | Required | Default | Constraints | Description |
-|---|---|---:|---|---|
-| `start` | No | None | ISO timestamp | Inclusive lower timestamp boundary |
-| `end` | No | None | ISO timestamp | Exclusive upper timestamp boundary |
-| `limit` | No | 1000 | 1–10000 | Maximum records returned |
-| `offset` | No | 0 | 0 or greater | Number of filtered records to skip |
-| `order` | No | `asc` | `asc` or `desc` | Timestamp ordering |
+**Timestamp filtering**
 
-#### Timestamp Filtering
-
-Both `start` and `end` accept ISO-formatted timestamps.
+The `start` and `end` parameters accept ISO-formatted timestamps.
 
 Examples:
 
@@ -218,166 +210,168 @@ Examples:
 2026-11-21T12:30:00
 ```
 
-Timezone-aware timestamps are converted to Unix timestamps.
+Timezone-aware timestamps are converted to Unix timestamps. Timestamps without an explicit timezone are interpreted as UTC.
 
-Timestamps without an explicit timezone are interpreted as UTC.
-
-The boundaries behave as follows:
+The boundaries are:
 
 - `start`: inclusive (`timestamp >= start`)
 - `end`: exclusive (`timestamp < end`)
 
-For example:
+Example:
 
 ```http
 GET /api/devices/008654/history?start=2026-11-21T00:00:00Z&end=2026-11-22T00:00:00Z
 ```
 
-Returns records from November 21, excluding any record at exactly midnight on November 22.
+**Timestamp semantics**
 
-#### Ordering
+Individual sensor records have their own measurement timestamps.
 
-Records are sorted by their numeric `timestamp` field.
+The API uses the individual `timestamp` when filtering, ordering, and identifying the latest measurement. It can also use supported legacy timestamp fields where necessary.
 
-Ascending:
+The `block_timestamp` field represents the timestamp associated with a historical block. It is not interchangeable with the individual measurement timestamp.
 
-```http
-GET /api/devices/008654/history?order=asc
-```
+This distinction is important because multiple measurements within a block can have different individual timestamps.
 
-Descending:
+**Ordering and pagination**
 
-```http
-GET /api/devices/008654/history?order=desc
-```
-
-Records without a `timestamp` field are skipped.
-
-#### Pagination
+Records are ordered by their individual measurement timestamps.
 
 Pagination is applied after timestamp filtering and sorting.
 
 Example:
 
 ```http
-GET /api/devices/008654/history?limit=500&offset=0
+GET /api/devices/008654/history?limit=500&offset=0&order=asc
 ```
 
 Next page:
 
 ```http
-GET /api/devices/008654/history?limit=500&offset=500
+GET /api/devices/008654/history?limit=500&offset=500&order=asc
 ```
 
-The response includes `next_offset` to indicate whether another page is available.
-
-#### History Response
-
-Example:
-
-```json
-{
-  "device": {
-    "serial": "008654",
-    "name": "Living Room",
-    "model": "Wave Plus",
-    "model_id": 2930
-  },
-  "total": 2022,
-  "offset": 0,
-  "limit": 1000,
-  "returned": 1000,
-  "next_offset": 1000,
-  "records": [
-    {
-      "timestamp": 1795300000,
-      "datetime": "2026-11-21T12:00:00+00:00",
-      "temperature": 20.5,
-      "humidity": 48.0,
-      "pressure": 994.6,
-      "co2": 789,
-      "voc": 946
-    }
-  ]
-}
-```
-
-The record above is illustrative. Actual record fields depend on the stored Decoder history format and device model.
-
-Response fields:
+The response includes:
 
 | Field | Description |
 |---|---|
-| `device` | Device identification information |
-| `total` | Number of records after timestamp filtering, before pagination |
+| `total` | Number of matching records before pagination |
 | `offset` | Current pagination offset |
 | `limit` | Requested maximum page size |
-| `returned` | Number of records in this response |
-| `next_offset` | Offset for the next page, or `null` if no further records exist |
-| `records` | Returned history records |
+| `returned` | Number of records returned |
+| `next_offset` | Offset for the next page, or `null` when complete |
+| `records` | Returned sensor history records |
 
-The API returns stored record dictionaries without applying additional model-specific measurement conversions or restructuring them.
+The API preserves the stored record dictionaries rather than applying additional model-specific measurement conversions.
+
+### 5.5 Latest Reading
+
+**Endpoint:**
+
+```http
+GET /api/devices/{serial}/latest
+```
+
+Returns the latest valid sensor history record for a device.
+
+The latest record is determined using the individual measurement timestamp rather than the enclosing historical block timestamp.
+
+This endpoint is intended for consumers that need the most recent measurement without downloading the complete history.
+
+### 5.6 Historical Blocks
+
+**Endpoint:**
+
+```http
+GET /api/devices/{serial}/blocks
+```
+
+Returns stored historical block data for a device.
+
+Historical blocks preserve the grouping of measurements as retrieved from the device.
+
+Unlike the individual history endpoint, block retrieval is based on block-level timestamps and retains the nested records associated with each block.
+
+The endpoint supports pagination.
+
+This is useful for applications that need to inspect the original historical block structure rather than work exclusively with flattened individual measurements.
+
+### 5.7 Retrieval Metadata
+
+**Endpoint:**
+
+```http
+GET /api/devices/{serial}/retrieval
+```
+
+Returns historical retrieval metadata stored for a device.
+
+This information describes the Decoder's historical collection process and provides context about retrieved data and collection progress.
+
+Retrieval metadata is separate from individual sensor measurements and should not be interpreted as another sensor history stream.
+
+The endpoint supports pagination.
+
+### 5.8 ACP Responses
+
+**Endpoint:**
+
+```http
+GET /api/devices/{serial}/acp
+```
+
+Returns stored ACP responses for a device.
+
+ACP records are persisted separately from ordinary sensor history in JSONL format.
+
+The API exposes these stored responses without initiating a new ACP request or BLE connection.
+
+The endpoint supports pagination and returns the stored response objects.
+
+ACP data may contain raw protocol fields, decoded information, and other response metadata. Their meaning remains dependent on the device-specific protocol implementation.
 
 ## 6. Error Handling
 
-The API uses FastAPI's `HTTPException` for expected request errors.
+The API uses FastAPI request validation and HTTP exceptions for expected request errors.
 
-| HTTP status | Condition | Response detail |
-|---|---|---|
-| 400 | Invalid `start` or `end` timestamp | `Invalid timestamp: {value}` |
-| 404 | Device does not exist or is disabled | `Device not found or disabled` |
-| 404 | Device history file does not exist | `No stored history for this device` |
-| 422 | Invalid query parameter or parameter constraint violation | FastAPI validation response |
+Common conditions include:
 
-Example invalid timestamp response:
+| HTTP status | Condition |
+|---|---|
+| 400 | Invalid timestamp parameter |
+| 404 | Device does not exist or is disabled |
+| 404 | Requested stored data is unavailable |
+| 422 | Invalid query parameter or validation constraint |
 
-```json
-{
-  "detail": "Invalid timestamp: not-a-date"
-}
-```
+FastAPI also handles parameter validation, including invalid pagination values and unsupported ordering values.
 
-Example unknown device response:
+Unexpected file access errors, malformed stored data, and other internal exceptions may result in server errors rather than a custom API response.
 
-```json
-{
-  "detail": "Device not found or disabled"
-}
-```
+## 7. Data Responsibilities and Timestamp Semantics
 
-Example missing history response:
+Airthings Decoder owns the meaning and structure of device measurements and historical records.
 
-```json
-{
-  "detail": "No stored history for this device"
-}
-```
+AirthingsAPI exposes the stored data without silently changing device-specific protocol semantics.
 
-FastAPI handles query parameter validation, including:
-
-- `limit` outside the permitted range.
-- Negative `offset`.
-- Invalid `order` values.
-- Invalid query parameter types.
-
-File access errors, malformed JSON, and unexpected internal exceptions are not explicitly converted into custom API error responses by the current implementation.
-
-## 7. Data Responsibilities
-
-Airthings Decoder owns the meaning and structure of device measurements and history.
-
-AirthingsAPI exposes stored data without silently changing model-specific protocol semantics.
-
-In particular:
+Important principles:
 
 - Preserve model IDs and serial numbers.
-- Preserve timestamps and units.
+- Preserve original measurement timestamps.
+- Preserve block-level timestamps separately from individual measurement timestamps.
+- Preserve measurement units.
 - Keep Wave Mini and Wave Plus fields distinct.
-- Avoid relabeling unclassified fields as known measurements.
-- Preserve retrieval and completeness metadata where present in stored records.
+- Do not assign unsupported meanings to undecoded protocol fields.
+- Preserve retrieval and completeness metadata where present.
 - Do not assume every device model exposes identical measurement fields.
 
-The history endpoint returns the stored `records` entries as provided by the JSON file, except that records without timestamps are excluded from the response.
+**Individual measurements and historical blocks**
+
+The API exposes two related but distinct views of historical data:
+
+- Individual history records are used for timestamp-based sensor queries and charting.
+- Historical blocks preserve the original grouping and associated block metadata.
+
+Applications should use the individual history endpoint for measurement timelines and the blocks endpoint when the original retrieval structure is needed.
 
 ## 8. Startup and Configuration
 
@@ -387,104 +381,84 @@ The API can be started directly through its Python entry point:
 python3 AirthingsAPI.py
 ```
 
-The script starts Uvicorn with:
-
-```python
-uvicorn.run(
-    "AirthingsAPI:app",
-    host="0.0.0.0",
-    port=8000,
-    reload=False,
-    log_config=None,
-)
-```
-
-The service listens on port `8000` on all network interfaces.
-
-The application object is also exposed as:
+The application exposes the FastAPI instance as:
 
 ```python
 app
 ```
 
-This allows the service to be started through an ASGI server, for example:
+It can also be started through an ASGI server:
 
 ```bash
 uvicorn AirthingsAPI:app --host 0.0.0.0 --port 8000
 ```
 
-The current implementation does not define environment-variable configuration for the bind address, port, storage paths, or authentication.
+The default service listens on port `8000` on all network interfaces.
 
-## 9. Home Assistant Integration
+The current implementation does not provide environment-variable configuration for the bind address, port, storage paths, or authentication.
+
+## 9. Consumers
+
+AirthingsAPI is designed to serve multiple local applications without duplicating access to the underlying history files.
+
+### Airthings Local
 
 Airthings Local is a separate Home Assistant custom integration that consumes AirthingsAPI.
 
-The expected data flow is:
+Its responsibilities include:
 
-```text
-Airthings Decoder
-        |
-        v
-Local JSON history
-        |
-        v
-AirthingsAPI
-        |
-        v
-Airthings Local
-        |
-        v
-Home Assistant entities
-```
+- Creating and managing Home Assistant entities.
+- Polling the local API for current device data.
+- Exposing supported measurements to Home Assistant.
+- Integrating historical measurements where supported.
 
-Airthings Local requires:
+The integration does not need to establish its own BLE connection to retrieve each sensor update.
 
-1. Airthings Decoder to be installed and configured.
-2. The Decoder's collection and storage process to be operating.
-3. AirthingsAPI to be running and reachable from Home Assistant.
-4. The API base URL to be configured correctly in the integration.
+### Dashboard Server
 
-The Home Assistant integration is responsible for consuming API responses and exposing the data as Home Assistant entities.
+The Airthings Decoder dashboard uses a separate Node.js server implemented in `dashboard/server.js`.
 
-The integration's README should describe this dependency and link to the Decoder documentation rather than duplicate the complete API specification.
+The dashboard server consumes AirthingsAPI for stored sensor history and ACP data. It also handles dashboard-specific responsibilities such as device management, scheduling, and its own HTTP routes.
 
-## 10. Current API Limitations
+The dashboard frontend communicates with `server.js`, not directly with AirthingsAPI.
 
-The current implementation intentionally has a small scope.
+This distinction keeps the dashboard's application-specific routes separate from the underlying data API.
+
+## 10. Current API Scope
 
 | Feature | Status |
 |---|---|
 | Health endpoint | Implemented |
-| Enabled device listing | Implemented |
-| History retrieval | Implemented |
+| Device listing | Implemented |
+| Device detail endpoint | Implemented |
+| Latest sensor reading | Implemented |
+| Individual sensor history | Implemented |
 | Start/end timestamp filtering | Implemented |
-| Pagination | Implemented |
-| Ascending/descending ordering | Implemented |
-| Device detail endpoint | Not implemented |
-| Latest readings endpoint | Not implemented |
-| History write endpoint | Not implemented |
-| Device configuration endpoint | Not implemented |
+| History pagination | Implemented |
+| Ascending/descending history ordering | Implemented |
+| Historical block retrieval | Implemented |
+| Retrieval metadata | Implemented |
+| ACP response retrieval | Implemented |
+| History write endpoints | Not implemented |
+| Device configuration endpoints | Not implemented |
 | BLE communication | Not implemented |
 | Authentication | Not implemented |
-| Explicit CORS configuration | Not implemented |
-| Custom error handling for storage failures | Not implemented |
 
 ## 11. API Contract Ownership
 
 `AirthingsAPI.py` is the source of truth for:
 
-- HTTP routes.
-- HTTP methods.
+- HTTP routes and methods.
 - Query parameters.
 - Request validation.
-- Response schemas.
-- Error responses.
+- Response structures.
+- Error handling.
 - Service startup and configuration.
 
-Whenever the API changes, update this document and the Airthings Local integration documentation together.
+Whenever the API implementation changes, update this document and the Airthings Local integration documentation where applicable.
 
-Do not infer API routes from `dashboard/server.js`. The dashboard server is a separate application and may expose unrelated routes.
+Do not infer API routes from `dashboard/server.js`. The dashboard server is a separate application with its own routes and responsibilities.
 
 ---
 
-**Project principle:** AirthingsAPI is a lightweight, read-only interface to locally collected Airthings data. BLE communication, device-specific decoding, history collection, and persistent storage remain responsibilities of Airthings Decoder.
+**Project principle:** AirthingsAPI is a lightweight, read-only interface to locally collected Airthings data. BLE communication, device-specific decoding, historical collection, and persistent storage remain responsibilities of Airthings Decoder.
