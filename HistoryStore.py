@@ -62,6 +62,7 @@ class HistoryStore:
 
         return value
 
+
     def merge_and_save_history(
         self,
         new_blocks,
@@ -107,19 +108,41 @@ class HistoryStore:
                     "Refusing to merge."
                 )
 
+        def valid_timestamp(value):
+            return (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and value not in (0, 0xFFFFFFFF)
+            )
+
+        # Remove previously persisted invalid blocks.
+        existing_blocks = [
+            block
+            for block in existing.get("blocks", [])
+            if valid_timestamp(block.get("block_timestamp"))
+        ]
+
+        # Remove flattened records belonging to invalid blocks.
+        existing_records = [
+            record
+            for record in existing.get("records", [])
+            if valid_timestamp(record.get("block_timestamp"))
+        ]
+
         block_map = {
             f"{block['block_id']}:{block['block_timestamp']}": block
-            for block in existing.get("blocks", [])
+            for block in existing_blocks
         }
 
         record_map = {
             f"{record['block_timestamp']}:{record['index']}": record
-            for record in existing.get("records", [])
+            for record in existing_records
         }
 
         blocks_added = 0
         blocks_unchanged = 0
         blocks_updated = 0
+        blocks_rejected = 0
 
         records_added = 0
         records_unchanged = 0
@@ -133,6 +156,13 @@ class HistoryStore:
         collection_time = self.timestamp()
 
         for incoming_block in new_blocks:
+
+            # Reject invalid blocks before storing anything.
+            if not valid_timestamp(
+                incoming_block.get("block_timestamp")
+            ):
+                blocks_rejected += 1
+                continue
 
             block = dict(incoming_block)
 
@@ -210,6 +240,7 @@ class HistoryStore:
                 "blocks_duplicates": blocks_unchanged,
                 "blocks_unchanged": blocks_unchanged,
                 "blocks_updated": blocks_updated,
+                "blocks_rejected_invalid_timestamp": blocks_rejected,
                 "records_received": records_received,
                 "records_added": records_added,
                 "records_duplicates": records_unchanged,
@@ -232,3 +263,4 @@ class HistoryStore:
         temp_file.replace(self.history_file)
 
         return result
+
