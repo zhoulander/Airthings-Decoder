@@ -96,7 +96,6 @@ async def identify_model(client):
 
     return None
 
-
 async def identify_device(device, advertisement):
     serial = get_serial(advertisement)
     if serial is None:
@@ -111,28 +110,35 @@ async def identify_device(device, advertisement):
     print(f"RSSI:    {advertisement.rssi} dBm")
 
     model_class = identify_model_from_name(device)
-    if model_class is None:
-        print("Could not identify model from advertisement.")
-        return
 
-    print(f"Model:   {model_class.MODEL_NAME}")
-    print(f"Model ID: {model_class.MODEL_ID}")
-
-    if VERIFY_CONNECTION:
+    # Connect when the advertisement doesn't identify the model,
+    # or when connection verification is enabled.
+    if model_class is None or VERIFY_CONNECTION:
         try:
             async with BleakClient(device, timeout=CONNECT_TIMEOUT) as client:
-                print("Connected. Verifying model...")
+                print("Connected. Identifying/verifying model...")
                 verified_model = await identify_model(client)
 
-                if verified_model != model_class:
+                if verified_model is None:
+                    print("Could not identify model from GATT characteristics.")
+                    return
+
+                if model_class is None:
+                    model_class = verified_model
+                    print("Model identified from GATT characteristics.")
+
+                elif verified_model != model_class:
                     print("Model verification failed.")
                     return
 
                 print("Model verified.")
 
         except Exception as error:
-            print(f"Verification failed: {type(error).__name__}: {error}")
+            print(f"Connection/identification failed: {type(error).__name__}: {error}")
             return
+
+    print(f"Model:   {model_class.MODEL_NAME}")
+    print(f"Model ID: {model_class.MODEL_ID}")
 
     save_device({
         "serial": serial,
@@ -141,6 +147,7 @@ async def identify_device(device, advertisement):
         "mac": device.address,
         "name": model_class.MODEL_NAME,
     })
+
 
 
 async def main():

@@ -183,9 +183,9 @@ async def query_device(device_info, args):
             print(f"Collecting last {args.hours} hours...")
             await sensor.collect_history(hours=args.hours)
 
-        if model_class is WaveMini:
-            print("\n========== ACP HISTORY ==========")
-            await sensor.collect_acp()
+
+        print("\n========== ACP HISTORY ==========")
+        await sensor.collect_acp()
 
         return True, None
 

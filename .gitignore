@@ -15,6 +15,7 @@ devices.json
 
 # Collected Airthings data
 history/
+dashboard/device_health_*
 
 # Editor settings
 .DS_Store
