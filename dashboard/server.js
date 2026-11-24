@@ -35,9 +35,7 @@ const DEFAULT_CONFIG = {
   history_interval_minutes: 180,
   device_connect_delay_seconds: 5,
   outdoor_location: {
-    name: "Markham, Ontario, Canada",
-    latitude: [REDACTED],
-    longitude: [REDACTED]
+    name: "Toronto, Ontario, Canada",
   }
 };
 
