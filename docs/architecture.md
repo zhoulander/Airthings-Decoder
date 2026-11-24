@@ -122,8 +122,9 @@ QueryWave supports:
 - Querying all enabled registered devices.
 - Selecting a device by serial number.
 - Selecting devices by model when run directly.
-- Collecting a configurable history window.
-- Collecting all available history with `--full`.
+- Collecting a configurable history window with --hours.
+- Catching up on history since the last locally stored checkpoint with --catchup.
+- Collecting all available history with --full.
 
 The dashboard launches QueryWave as a separate Python process. It supplies the history window and, when appropriate, a device serial number or full-history flag.
 

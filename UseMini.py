@@ -3,9 +3,6 @@ import asyncio
 from WaveMini import WaveMini
 from WaveMiniConfig import update_config
 
-
-
-
 async def main():
     mini = WaveMini(
         "009661",
@@ -30,7 +27,11 @@ async def main():
         print(await mini.get_readings())
 
         # Three history blocks
-        await mini.collect_history(hours=5000)
+        #await mini.collect_history(hours=3)
+        latest_block = mini.get_latest_history_block()
+        since = mini.format_history_checkpoint(latest_block)
+
+        await mini.collect_history_since(block_id=since)
 
         print("Valid packet:", mini.is_valid_history_packet(bytes(205)))
         print("Short packet:", mini.is_valid_history_packet(bytes(100)))
@@ -56,10 +57,9 @@ async def main():
             voc_high=2000
         )
 
-   #     verified = await mini.write_config_and_verify(updated)
-
-     #   print("\nVerified configuration:")
-    #    print(verified)
+#        verified = await mini.write_config_and_verify(updated)
+#        print("\nVerified configuration:")
+#        print(verified)
 
     finally:
         await mini.disconnect()
