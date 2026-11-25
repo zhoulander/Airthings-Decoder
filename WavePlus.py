@@ -552,6 +552,39 @@ class WavePlus(WaveGeneric):
                 await self.disconnect()
 
     # History request and response
+    def report_history_packet(self, packet, received, requested):
+        """Report a received Wave Plus block and its UTC start time."""
+
+        packet = bytes(packet)
+        if len(packet) != self.HISTORY_PACKET_LENGTH:
+            return super().report_history_packet(
+                packet, received, requested
+            )
+
+        series_start, record_number = self.get_history_packet_identity(packet)
+        block_timestamp = series_start + record_number * 3600
+
+        if (
+            series_start in (0, 0xFFFFFFFF)
+            or record_number == 0xFFFF
+            or block_timestamp > int(
+                datetime.now(timezone.utc).timestamp()
+            ) + 24 * 60 * 60
+        ):
+            block_time = "invalid/sentinel timestamp"
+        else:
+            block_time = datetime.fromtimestamp(
+                block_timestamp,
+                timezone.utc,
+            ).isoformat()
+
+        print(
+            f"Received block {record_number} "
+            f"({self.RECORDS_PER_PACKET} records, {block_time}) "
+            f"[{received}/{requested}]",
+            flush=True,
+        )
+
     def build_history_request(self, requested_blocks):
         if not hasattr(self, "_history_request_hours"):
             raise RuntimeError(
@@ -841,10 +874,29 @@ class WavePlus(WaveGeneric):
             None,
         )
 
-        valid_packets = [
-            packet for packet in transfer["packets"]
-            if self.get_history_packet_identity(packet) != (0, 0)
-        ]
+        valid_packets = []
+        latest_plausible_timestamp = int(
+            datetime.now(timezone.utc).timestamp()
+        ) + 24 * 60 * 60
+
+        for packet in transfer["packets"]:
+            if len(packet) != self.HISTORY_PACKET_LENGTH:
+                continue
+
+            series_start, record_number = (
+                self.get_history_packet_identity(packet)
+            )
+            block_timestamp = series_start + record_number * 3600
+
+            if (
+                series_start in (0, 0xFFFFFFFF)
+                or record_number == 0xFFFF
+                or block_timestamp <= 0
+                or block_timestamp > latest_plausible_timestamp
+            ):
+                continue
+
+            valid_packets.append(packet)
 
         blocks = [
             self.decode_history_block(packet)
@@ -915,13 +967,34 @@ class WavePlus(WaveGeneric):
         )
 
         print("\n--- HistoryStore ---")
+        retrieval_result = result["retrieval"]
+        print(
+            f"New blocks added: "
+            f"{retrieval_result.get('blocks_added', 0)}"
+        )
+        print(
+            f"New readings added: "
+            f"{retrieval_result.get('records_added', 0)}"
+        )
+        print(
+            f"Existing readings unchanged: "
+            f"{retrieval_result.get('records_unchanged', 0)}"
+        )
+        print(
+            f"Readings updated: "
+            f"{retrieval_result.get('records_updated', 0)}"
+        )
+        print(
+            f"Blocks rejected (invalid timestamp): "
+            f"{retrieval_result.get('blocks_rejected_invalid_timestamp', 0)}"
+        )
         print(
             f"Total unique blocks stored: "
-            f"{result['retrieval']['total_blocks']}"
+            f"{retrieval_result['total_blocks']}"
         )
         print(
             f"Total unique readings stored: "
-            f"{result['retrieval']['total_records']}"
+            f"{retrieval_result['total_records']}"
         )
         print(
             f"Saved: "

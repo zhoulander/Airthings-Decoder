@@ -139,7 +139,6 @@ async def query_device(device_info, args):
         raise ValueError(f"Unsupported model: {model_name}")
 
     sensor = model_class(serial, mac)
-    connected = False
 
     print(f"\n{'=' * 55}")
     print(f"DEVICE: {device_info.get('name', model_name)}")
@@ -159,7 +158,6 @@ async def query_device(device_info, args):
 
         print("\nConnecting...")
         await sensor.connect()
-        connected = True
         print("Connected.")
 
         if args.include_config:
@@ -174,6 +172,9 @@ async def query_device(device_info, args):
             save_device_config(serial, config_data)
         else:
             print("\nSkipping device configuration.")
+
+        print("\n========== ACP HISTORY ==========")
+        await sensor.collect_acp()
 
         print("\n========== HISTORY ==========")
 
@@ -199,9 +200,6 @@ async def query_device(device_info, args):
             await sensor.collect_history(hours=args.hours)
 
 
-        print("\n========== ACP HISTORY ==========")
-        await sensor.collect_acp()
-
         return True, None
 
     except Exception as error:
@@ -210,13 +208,12 @@ async def query_device(device_info, args):
         return False, error_message
 
     finally:
-        if connected:
-            print("\nDisconnecting...")
-            try:
-                await sensor.disconnect()
-                print("Disconnected.")
-            except Exception as error:
-                print(f"Disconnect error: {type(error).__name__}: {error}")
+        print("\nDisconnecting...")
+        try:
+            await sensor.disconnect()
+            print("Disconnected.")
+        except Exception as error:
+            print(f"Disconnect error: {type(error).__name__}: {error}")
 
 
 async def main():
@@ -285,7 +282,10 @@ async def main():
     print(f"\n{'=' * 55}")
     print("AIRTHINGS QUERY")
     print(f"{'=' * 55}")
-
+    print(
+        "Timestamp: "
+        f"{datetime.now(timezone.utc).isoformat(timespec='seconds')}"
+    )
     history_mode = (
         "Catch-up" if args.catchup
         else "Full" if args.full
@@ -324,7 +324,9 @@ async def main():
 
         device_name = device_info.get("name", device_info.get("serial"))
         last_error = None
-        timeout_seconds = 300 if (args.full or args.catchup) else 120
+        # History collection has its own timeout of up to 2400 seconds.
+        # Leave room for connection, sync-state, and ACP operations too.
+        timeout_seconds = 2700 if (args.full or args.catchup) else 120
         print(f"Query timeout: {timeout_seconds}s")
 
         for attempt in range(1, MAX_DEVICE_ATTEMPTS + 1):
@@ -332,8 +334,6 @@ async def main():
                 f"\nQuerying {device_name} "
                 f"(attempt {attempt}/{MAX_DEVICE_ATTEMPTS})..."
             )
-
-            timeout_seconds = 300 if args.full else 120
 
             try:
                 success, error = await asyncio.wait_for(
