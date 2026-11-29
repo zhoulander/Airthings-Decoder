@@ -220,7 +220,13 @@ class WaveGeneric:
             f"Could not find Airthings device with serial {self.SN}"
         )
 
-    async def connect(self):
+    async def connect(self, *, verify_identity=True):
+        """Connect; optionally verify serial/model/sensor characteristics.
+
+        ``verify_identity=False`` is intended for controlled tests where the
+        caller already selected a trusted BLE address and wants to avoid the
+        extra serial GATT read and startup characteristic checks.
+        """
         if self.client is not None and self.client.is_connected:
             return
 
@@ -241,54 +247,67 @@ class WaveGeneric:
             if not client.is_connected:
                 raise RuntimeError(f"Could not connect to {self.MacAddr}")
 
-            serial_char = client.services.get_characteristic(self.SERIAL_UUID)
-
-            if serial_char is None:
-                raise RuntimeError(
-                    "Device has no serial-number characteristic"
+            if verify_identity:
+                serial_char = client.services.get_characteristic(
+                    self.SERIAL_UUID
                 )
 
-            actual_serial = (
-                await client.read_gatt_char(serial_char)
-            ).decode("ascii").strip("\x00").strip()
+                if serial_char is None:
+                    raise RuntimeError(
+                        "Device has no serial-number characteristic"
+                    )
 
-            if not actual_serial:
-                raise RuntimeError("Device returned an empty serial")
+                actual_serial = (
+                    await client.read_gatt_char(serial_char)
+                ).decode("ascii").strip("\x00").strip()
 
-            if not self._serials_match(actual_serial, self.SN):
-                raise RuntimeError(
-                    f"Serial mismatch: expected {self.SN}, "
-                    f"device reports {actual_serial}"
+                if not actual_serial:
+                    raise RuntimeError("Device returned an empty serial")
+
+                if not self._serials_match(actual_serial, self.SN):
+                    raise RuntimeError(
+                        f"Serial mismatch: expected {self.SN}, "
+                        f"device reports {actual_serial}"
+                    )
+
+                self.actual_serial = actual_serial
+
+                model_info = next(
+                    (
+                        info
+                        for uuid, info in self.MODEL_CHARACTERISTICS.items()
+                        if client.services.get_characteristic(uuid) is not None
+                    ),
+                    None,
                 )
 
-            self.actual_serial = actual_serial
+                if model_info is None:
+                    raise RuntimeError("Unrecognized Airthings model")
 
-            model_info = next(
-                (
-                    info
-                    for uuid, info in self.MODEL_CHARACTERISTICS.items()
-                    if client.services.get_characteristic(uuid) is not None
-                ),
-                None,
-            )
+                self.model_id = model_info["model_id"]
+                self.model_name = model_info["model"]
 
-            if model_info is None:
-                raise RuntimeError("Unrecognized Airthings model")
-
-            self.model_id = model_info["model_id"]
-            self.model_name = model_info["model"]
-
-            sensor_char = client.services.get_characteristic(
-                self.sensors.characteristic_uuid
-            )
-
-            if sensor_char is None:
-                raise RuntimeError(
-                    f"Sensor characteristic "
-                    f"{self.sensors.characteristic_uuid} not found"
+                sensor_char = client.services.get_characteristic(
+                    self.sensors.characteristic_uuid
                 )
 
-            self.curr_val_char = sensor_char
+                if sensor_char is None:
+                    raise RuntimeError(
+                        f"Sensor characteristic "
+                        f"{self.sensors.characteristic_uuid} not found"
+                    )
+
+                self.curr_val_char = sensor_char
+            else:
+                # The caller already chose the device and model from its
+                # registry. History/config methods still validate the exact
+                # characteristics they use when those operations begin.
+                self.actual_serial = self.SN
+                self.model_id = getattr(type(self), "MODEL_ID", None)
+                self.model_name = getattr(
+                    type(self), "MODEL_NAME", type(self).__name__
+                )
+                self.curr_val_char = None
 
             print(f"Connected to Airthings device {self.SN}")
 
@@ -711,7 +730,9 @@ class WaveGeneric:
         return result
 
 
-    async def collect_history(self, requested_blocks, timeout=None):
+    async def collect_history(
+        self, requested_blocks, timeout=None, response: bool = True
+    ):
         """
         Collect raw history packets and command responses.
 

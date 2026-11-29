@@ -9,6 +9,7 @@ __pycache__/
 
 # Old test code
 Old/
+mini_sequence_logs
 
 # Device-specific configuration
 devices.json

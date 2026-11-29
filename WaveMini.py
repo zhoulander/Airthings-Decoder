@@ -251,12 +251,13 @@ class WaveMini(WaveGeneric):
         """Build the Wave Mini history request."""
 
         return struct.pack(
-            "<BHHHH",
+ #           "<BHHHH",
+            "<BHH",
             0x01,
             self.MODE,
             requested_blocks - 1,
-            self.HOURS,
-            0,
+#            self.HOURS,
+#            0,
         )
 
     def handle_history_command(self, data):
@@ -505,7 +506,7 @@ class WaveMini(WaveGeneric):
         )
 
     # History collection
-    async def collect_history(self, hours=1, full=False, timeout=None):
+    async def collect_history(self, hours=1, full=False, timeout=None, response=False):
         """Collect and store Wave Mini history."""
 
         if full:
@@ -520,6 +521,7 @@ class WaveMini(WaveGeneric):
         transfer = await super().collect_history(
             requested_blocks=requested_packets,
             timeout=timeout,
+            response=response,
         )
 
         # The generic collector marks completion only after receiving the

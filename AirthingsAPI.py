@@ -32,10 +32,10 @@ def load_devices():
     with DEVICES_FILE.open("r", encoding="utf-8") as file:
         data = json.load(file)
 
-    return [
-        device for device in data.get("devices", [])
-        if device.get("enabled", True)
-    ]
+    # `enabled` controls whether QueryWave polls this device. Keep disabled
+    # devices readable here so the dashboard can still show their saved data
+    # and let the user re-enable them.
+    return data.get("devices", [])
 
 
 def find_device(serial):

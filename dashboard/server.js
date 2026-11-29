@@ -936,27 +936,26 @@ async function handle_api(req, res, url) {
   // Devices
   // ----------------------------------------------
 
-  if (req.method === "GET" && url.pathname === "/api/devices") {
-    const devices = read_devices();
-    const result = await Promise.all(
-      devices.map(device => get_device_data(device))
-    );
+if (req.method === "GET" && url.pathname === "/api/devices") {
+  const devices = read_devices();
+  const result = await Promise.all(
+    devices.map(device => get_device_data(device))
+  );
 
-    return send_json(res, 200, result);
-  }
+  return send_json(res, 200, result);
+}
 
-  if (req.method === "GET" && url.pathname === "/api/data") {
-    const devices = read_devices();
-    const result = await Promise.all(
-      devices.map(device => get_device_data(device))
-    );
+if (req.method === "GET" && url.pathname === "/api/data") {
+  const devices = read_devices();
+  const result = await Promise.all(
+    devices.map(device => get_device_data(device))
+  );
 
-    return send_json(res, 200, {
-      generated_at: new Date().toISOString(),
-      devices: result
-    });
-  }
-
+  return send_json(res, 200, {
+    generated_at: new Date().toISOString(),
+    devices: result
+  });
+}
   // ----------------------------------------------
   // Device health history
   // ----------------------------------------------
