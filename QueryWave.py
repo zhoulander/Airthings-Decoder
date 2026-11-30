@@ -4,6 +4,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import time
 
 from bleak import BleakScanner
 
@@ -130,6 +131,9 @@ async def get_device_rssi(target_address):
 
 
 async def query_device(device_info, args):
+    attempt_started_at = datetime.now().astimezone()
+    attempt_started_perf = time.perf_counter()
+
     serial = str(device_info["serial"])
     model_name = device_info["model"]
     mac = device_info["mac"]
@@ -139,11 +143,14 @@ async def query_device(device_info, args):
         raise ValueError(f"Unsupported model: {model_name}")
 
     sensor = model_class(serial, mac)
-    connected = False
 
     print(f"\n{'=' * 55}")
     print(f"DEVICE: {device_info.get('name', model_name)}")
     print(f"{'=' * 55}")
+    print(
+        "Attempt started: "
+        f"{attempt_started_at.isoformat(timespec='seconds')}"
+    )
     print(f"Serial:  {serial}")
     print(f"Model:   {model_name}")
     print(f"Model ID: {device_info.get('model_id')}")
@@ -159,7 +166,14 @@ async def query_device(device_info, args):
 
         print("\nConnecting...")
         await sensor.connect()
-        connected = True
+        await sensor.connect(
+            verify_identity=(
+                not (
+                    model_class is WaveMini
+                    and args.skip_mini_connect_verification
+                )
+            )
+        )
         print("Connected.")
 
         if args.include_config:
@@ -174,6 +188,9 @@ async def query_device(device_info, args):
             save_device_config(serial, config_data)
         else:
             print("\nSkipping device configuration.")
+
+        print("\n========== ACP HISTORY ==========")
+       # await sensor.collect_acp()
 
         print("\n========== HISTORY ==========")
 
@@ -199,9 +216,6 @@ async def query_device(device_info, args):
             await sensor.collect_history(hours=args.hours)
 
 
-        print("\n========== ACP HISTORY ==========")
-        await sensor.collect_acp()
-
         return True, None
 
     except Exception as error:
@@ -210,16 +224,23 @@ async def query_device(device_info, args):
         return False, error_message
 
     finally:
-        if connected:
-            print("\nDisconnecting...")
-            try:
-                await sensor.disconnect()
-                print("Disconnected.")
-            except Exception as error:
-                print(f"Disconnect error: {type(error).__name__}: {error}")
+        print("\nDisconnecting...")
+        try:
+            await sensor.disconnect()
+            print("Disconnected.")
+        except Exception as error:
+            print(f"Disconnect error: {type(error).__name__}: {error}")
+
+        attempt_ended_at = datetime.now().astimezone()
+        attempt_elapsed = time.perf_counter() - attempt_started_perf
+        print(
+            "Attempt ended:   "
+            f"{attempt_ended_at.isoformat(timespec='seconds')}"
+        )
+        print(f"Attempt elapsed: {attempt_elapsed:.3f} seconds")
 
 
-async def main():
+async def _main(run_started_at):
     global RSSI_SCAN_TIMEOUT, DEVICE_CONNECT_DELAY
 
     parser = argparse.ArgumentParser(
@@ -255,6 +276,21 @@ async def main():
         help="Scan for device RSSI before connecting.",
     )
 
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Include disabled devices in the selected query.",
+    )
+
+    parser.add_argument(
+        "--skip-mini-connect-verification",
+        action="store_true",
+        help=(
+            "For Wave Mini only, skip the startup serial read and "
+            "model/sensor characteristic checks."
+        ),
+    )
+
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument(
         "--serial",
@@ -285,7 +321,14 @@ async def main():
     print(f"\n{'=' * 55}")
     print("AIRTHINGS QUERY")
     print(f"{'=' * 55}")
-
+    print(
+        "Started local: "
+        f"{run_started_at.isoformat(timespec='seconds')}"
+    )
+    print(
+        "Started UTC:   "
+        f"{run_started_at.astimezone(timezone.utc).isoformat(timespec='seconds')}"
+    )
     history_mode = (
         "Catch-up" if args.catchup
         else "Full" if args.full
@@ -302,20 +345,29 @@ async def main():
         serial=args.serial,
         model=args.model,
     )
-    selected = [
-        device for device in selected
-        if device.get("enabled", True) is not False
-    ]
+    if not args.force:
+        selected = [
+            device for device in selected
+            if device.get("enabled", True) is not False
+        ]
 
     if not selected:
-        print("No enabled matching devices found in devices.json.")
+        print(
+            "No matching devices found in devices.json."
+            if args.force
+            else "No enabled matching devices found in devices.json."
+        )
         return
 
     print(f"Registered devices:      {len(devices)}")
     print(f"Enabled devices selected: {len(selected)}")
+    print(f"Devices selected:         {len(selected)}")
+    if args.force:
+        print("Force enabled:            disabled devices are included")
 
     successful = 0
     failed_devices = []
+    device_timings = []
 
     for index, device_info in enumerate(selected):
         if index > 0:
@@ -323,17 +375,20 @@ async def main():
             await asyncio.sleep(DEVICE_CONNECT_DELAY)
 
         device_name = device_info.get("name", device_info.get("serial"))
+        device_started_perf = time.perf_counter()
         last_error = None
-        timeout_seconds = 300 if (args.full or args.catchup) else 120
+        attempts_made = 0
+        # History collection has its own timeout of up to 2400 seconds.
+        # Leave room for connection, sync-state, and ACP operations too.
+        timeout_seconds = 2700 if (args.full or args.catchup) else 120
         print(f"Query timeout: {timeout_seconds}s")
 
         for attempt in range(1, MAX_DEVICE_ATTEMPTS + 1):
+            attempts_made = attempt
             print(
                 f"\nQuerying {device_name} "
                 f"(attempt {attempt}/{MAX_DEVICE_ATTEMPTS})..."
             )
-
-            timeout_seconds = 300 if args.full else 120
 
             try:
                 success, error = await asyncio.wait_for(
@@ -390,11 +445,34 @@ async def main():
                 "error": last_error,
             })
 
+        device_elapsed = time.perf_counter() - device_started_perf
+        device_timings.append({
+            "name": device_name,
+            "serial": str(device_info.get("serial")),
+            "attempts": attempts_made,
+            "success": success,
+            "elapsed_seconds": device_elapsed,
+        })
+        print(
+            f"\n{device_name} total time across {attempts_made} "
+            f"attempt(s): {device_elapsed:.3f} seconds"
+        )
+
     print(f"\n{'=' * 55}")
     print("QUERY COMPLETE")
     print(f"{'=' * 55}")
     print(f"Devices successful: {successful}")
     print(f"Devices failed:     {len(failed_devices)}")
+
+    print("\nDEVICE TIMING SUMMARY")
+    print("-" * 55)
+    for timing in device_timings:
+        result = "success" if timing["success"] else "failed"
+        print(
+            f"{timing['name']} ({timing['serial']}): "
+            f"{timing['elapsed_seconds']:.3f}s total, "
+            f"{timing['attempts']} attempt(s), {result}"
+        )
 
     if failed_devices:
         print("\nFAILED DEVICES:")
@@ -405,6 +483,26 @@ async def main():
             print(f"  Error:  {device['error']}")
 
         raise SystemExit(1)
+
+
+async def main():
+    run_started_at = datetime.now().astimezone()
+    run_started_perf = time.perf_counter()
+
+    try:
+        await _main(run_started_at)
+    finally:
+        run_ended_at = datetime.now().astimezone()
+        run_elapsed = time.perf_counter() - run_started_perf
+        print(
+            "\nRun ended local: "
+            f"{run_ended_at.isoformat(timespec='seconds')}"
+        )
+        print(
+            "Run ended UTC:   "
+            f"{run_ended_at.astimezone(timezone.utc).isoformat(timespec='seconds')}"
+        )
+        print(f"Total elapsed:   {run_elapsed:.3f} seconds")
 
 
 if __name__ == "__main__":

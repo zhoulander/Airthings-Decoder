@@ -167,8 +167,16 @@ class WaveGeneric:
             }
 
         finally:
-            if client.is_connected:
+            # Always release this temporary client, including when its
+            # connection attempt or identity read is cancelled partway through.
+            try:
                 await client.disconnect()
+            except BaseException as cleanup_error:
+                print(
+                    "Identity cleanup error: "
+                    f"{type(cleanup_error).__name__}: {cleanup_error}",
+                    flush=True,
+                )
 
     async def discover(self):
         """Find a device by verifying its GATT serial number."""
@@ -212,7 +220,13 @@ class WaveGeneric:
             f"Could not find Airthings device with serial {self.SN}"
         )
 
-    async def connect(self):
+    async def connect(self, *, verify_identity=True):
+        """Connect; optionally verify serial/model/sensor characteristics.
+
+        ``verify_identity=False`` is intended for controlled tests where the
+        caller already selected a trusted BLE address and wants to avoid the
+        extra serial GATT read and startup characteristic checks.
+        """
         if self.client is not None and self.client.is_connected:
             return
 
@@ -223,6 +237,9 @@ class WaveGeneric:
             self.MacAddr,
             timeout=self.CONNECTION_TIMEOUT,
         )
+        # Keep the client reachable so outer cancellation cleanup can see it.
+        self.client = client
+        self.periph = client
 
         try:
             await client.connect()
@@ -230,62 +247,85 @@ class WaveGeneric:
             if not client.is_connected:
                 raise RuntimeError(f"Could not connect to {self.MacAddr}")
 
-            serial_char = client.services.get_characteristic(self.SERIAL_UUID)
-
-            if serial_char is None:
-                raise RuntimeError(
-                    "Device has no serial-number characteristic"
+            if verify_identity:
+                serial_char = client.services.get_characteristic(
+                    self.SERIAL_UUID
                 )
 
-            actual_serial = (
-                await client.read_gatt_char(serial_char)
-            ).decode("ascii").strip("\x00").strip()
+                if serial_char is None:
+                    raise RuntimeError(
+                        "Device has no serial-number characteristic"
+                    )
 
-            if not actual_serial:
-                raise RuntimeError("Device returned an empty serial")
+                actual_serial = (
+                    await client.read_gatt_char(serial_char)
+                ).decode("ascii").strip("\x00").strip()
 
-            if not self._serials_match(actual_serial, self.SN):
-                raise RuntimeError(
-                    f"Serial mismatch: expected {self.SN}, "
-                    f"device reports {actual_serial}"
+                if not actual_serial:
+                    raise RuntimeError("Device returned an empty serial")
+
+                if not self._serials_match(actual_serial, self.SN):
+                    raise RuntimeError(
+                        f"Serial mismatch: expected {self.SN}, "
+                        f"device reports {actual_serial}"
+                    )
+
+                self.actual_serial = actual_serial
+
+                model_info = next(
+                    (
+                        info
+                        for uuid, info in self.MODEL_CHARACTERISTICS.items()
+                        if client.services.get_characteristic(uuid) is not None
+                    ),
+                    None,
                 )
 
-            self.actual_serial = actual_serial
+                if model_info is None:
+                    raise RuntimeError("Unrecognized Airthings model")
 
-            model_info = next(
-                (
-                    info
-                    for uuid, info in self.MODEL_CHARACTERISTICS.items()
-                    if client.services.get_characteristic(uuid) is not None
-                ),
-                None,
-            )
+                self.model_id = model_info["model_id"]
+                self.model_name = model_info["model"]
 
-            if model_info is None:
-                raise RuntimeError("Unrecognized Airthings model")
-
-            self.model_id = model_info["model_id"]
-            self.model_name = model_info["model"]
-
-            sensor_char = client.services.get_characteristic(
-                self.sensors.characteristic_uuid
-            )
-
-            if sensor_char is None:
-                raise RuntimeError(
-                    f"Sensor characteristic "
-                    f"{self.sensors.characteristic_uuid} not found"
+                sensor_char = client.services.get_characteristic(
+                    self.sensors.characteristic_uuid
                 )
 
-            self.client = client
-            self.periph = client
-            self.curr_val_char = sensor_char
+                if sensor_char is None:
+                    raise RuntimeError(
+                        f"Sensor characteristic "
+                        f"{self.sensors.characteristic_uuid} not found"
+                    )
+
+                self.curr_val_char = sensor_char
+            else:
+                # The caller already chose the device and model from its
+                # registry. History/config methods still validate the exact
+                # characteristics they use when those operations begin.
+                self.actual_serial = self.SN
+                self.model_id = getattr(type(self), "MODEL_ID", None)
+                self.model_name = getattr(
+                    type(self), "MODEL_NAME", type(self).__name__
+                )
+                self.curr_val_char = None
 
             print(f"Connected to Airthings device {self.SN}")
 
-        except Exception:
-            if client.is_connected:
+        except BaseException:
+            # wait_for() cancels this coroutine on timeout. Attempt cleanup
+            # even if connect() was interrupted before is_connected updated.
+            try:
                 await client.disconnect()
+            except BaseException as cleanup_error:
+                print(
+                    "Connect cleanup error: "
+                    f"{type(cleanup_error).__name__}: {cleanup_error}",
+                    flush=True,
+                )
+            finally:
+                self.client = None
+                self.periph = None
+                self.curr_val_char = None
             raise
 
     async def read(self):
@@ -315,12 +355,14 @@ class WaveGeneric:
         return readings
 
     async def disconnect(self):
-        if self.client is not None and self.client.is_connected:
-            await self.client.disconnect()
-
-        self.client = None
-        self.periph = None
-        self.curr_val_char = None
+        client = self.client
+        try:
+            if client is not None and client.is_connected:
+                await client.disconnect()
+        finally:
+            self.client = None
+            self.periph = None
+            self.curr_val_char = None
 
     async def _write_config_and_verify(
         self,
@@ -688,7 +730,9 @@ class WaveGeneric:
         return result
 
 
-    async def collect_history(self, requested_blocks, timeout=None):
+    async def collect_history(
+        self, requested_blocks, timeout=None, response: bool = True
+    ):
         """
         Collect raw history packets and command responses.
 
@@ -735,10 +779,12 @@ class WaveGeneric:
         device_confirmed = False
         request_rejected = False
         reported_blocks = None
+        expected_notification_count = requested_blocks
         timed_out = False
 
         def command_handler(sender, data):
             nonlocal device_confirmed, request_rejected, reported_blocks
+            nonlocal expected_notification_count
 
             raw = bytes(data)
             command_responses.append(raw)
@@ -767,8 +813,18 @@ class WaveGeneric:
 
             if self.is_history_complete_response(raw, requested_blocks):
                 device_confirmed = True
-                print("Device signalled history completion.", flush=True)
-                history_complete.set()
+                if reported_blocks is not None:
+                    expected_notification_count = min(
+                        requested_blocks,
+                        max(0, reported_blocks),
+                    )
+                print(
+                    "Device reported history completion; "
+                    f"waiting for {expected_notification_count} unique packets.",
+                    flush=True,
+                )
+                if len(packets) >= expected_notification_count:
+                    history_complete.set()
 
         def history_handler(sender, data):
             nonlocal notification_count, duplicate_count
@@ -808,7 +864,7 @@ class WaveGeneric:
                 requested_blocks,
             )
 
-            if notification_count >= requested_blocks:
+            if len(packets) >= expected_notification_count:
                 history_complete.set()
 
         command_notify_started = False
@@ -867,8 +923,6 @@ class WaveGeneric:
                     flush=True,
                 )
 
-            await asyncio.sleep(0.5)
-
         finally:
             try:
                 if self.client is not None and self.client.is_connected:
@@ -890,12 +944,15 @@ class WaveGeneric:
             "received_blocks": len(packets),
             "notification_count": notification_count,
             "duplicate_count": duplicate_count,
-            "complete": len(packets) >= requested_blocks,
+            "complete": len(packets) >= expected_notification_count,
             "notification_complete": (
-                notification_count >= requested_blocks
+                notification_count >= expected_notification_count
                 and not request_rejected
             ),
-            "unique_complete": len(packets) >= requested_blocks,
+            "unique_complete": (
+                len(packets) >= expected_notification_count
+            ),
+            "expected_blocks": expected_notification_count,
             "device_confirmed": device_confirmed,
             "reported_blocks": reported_blocks,
             "request_rejected": request_rejected,

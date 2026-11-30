@@ -348,49 +348,43 @@ Do not discard unknown bytes during a read-modify-write operation.
 
 | Property | Value |
 |---|---:|
+| Request length | 5 bytes |
+| Command | `0x01` |
+| Mode | 2 |
+| Requested packet count | Requested blocks minus one |
 | Packet length | 205 bytes |
 | Maximum records per packet | 12 |
 | Packet duration | 60 minutes |
 | Sample interval | 300 seconds |
 | Record start offset | 25 |
 | Record size | 15 bytes |
-| Mode | 2 |
-| `HOURS` field | 168 |
-
-The `HOURS` value of 168 is a protocol field whose purpose has not been fully established for the Mini.
 
 Routine collection uses three packets. Full-history collection requests up to 5000 packets.
 
 A full-history request can cover approximately 208 days at one packet per hour. Requests beyond available history may produce empty notifications.
 
-**### 6.2 Request Construction**
+### 6.2 Request Construction
 
-The Mini request is built as:
+The Mini history request is exactly **5 bytes** and is constructed using:
 
 ```python
 struct.pack(
-    "<BHHHH",
+    "<BHH",
     0x01,
     self.MODE,
     requested_blocks - 1,
-    self.HOURS,
-    0,
 )
 ```
 
 The request fields are:
 
-| Field | Value or meaning |
-|---|---|
-| Command | `0x01` |
-| Mode | `2` |
-| Requested packet count | Requested blocks minus one |
-| Hours | `168` |
-| Final field | `0` |
+| Offset | Field | Value or meaning |
+|---|---|---|
+| 0 | Command | `0x01` |
+| 1-2 | Mode | `2` |
+| 3-4 | Requested packet count | Requested blocks minus one |
 
-The request uses little-endian encoding.
-
-The `HOURS` field is retained as an implementation parameter. Its exact role in the Mini history protocol remains unresolved.
+Both 16-bit fields use little-endian encoding.
 
 **### 6.3 Command Acknowledgement**
 
@@ -554,7 +548,6 @@ Observed packet lengths should be distinguished from decoder minimum-length requ
 1. What do the initial live sensor bytes represent?
 2. What are the meanings of the remaining live sensor fields?
 3. What is the complete semantic mapping of the 32-byte ACP payload?
-4. Does the Mini history request's `HOURS` field have any effect on history retrieval, or is it ignored by the device?
 5. What do the history header fields represent?
 6. What do the record flag, unknown word, and counter represent?
 7. Are timestamps always aligned to the block start plus five-minute intervals?

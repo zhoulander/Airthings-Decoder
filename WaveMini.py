@@ -231,13 +231,19 @@ class WaveMini(WaveGeneric):
 
     # History request and response
     def report_history_packet(self, packet, received, requested):
-        """Report a received Wave Mini history block."""
+        """Report a received Wave Mini history block and its UTC time."""
 
         packet = bytes(packet)
+        block_timestamp = struct.unpack_from("<I", packet, 4)[0]
+        block_time_utc = datetime.fromtimestamp(
+            block_timestamp,
+            timezone.utc,
+        ).isoformat()
 
         print(
             f"Received block {packet[0]:02x} "
-            f"({packet[3]} records) [{received}/{requested}]",
+            f"({packet[3]} records, {block_time_utc}) "
+            f"[{received}/{requested}]",
             flush=True,
         )
 
@@ -245,12 +251,13 @@ class WaveMini(WaveGeneric):
         """Build the Wave Mini history request."""
 
         return struct.pack(
-            "<BHHHH",
+ #           "<BHHHH",
+            "<BHH",
             0x01,
             self.MODE,
             requested_blocks - 1,
-            self.HOURS,
-            0,
+#            self.HOURS,
+#            0,
         )
 
     def handle_history_command(self, data):
@@ -321,12 +328,22 @@ class WaveMini(WaveGeneric):
         return block_id, block_timestamp
 
     def is_valid_history_packet(self, packet):
-        """Validate a Wave Mini history packet."""
+        """Validate a Wave Mini history packet, including its timestamp."""
 
         if len(packet) != self.HISTORY_PACKET_LENGTH:
             return False
 
-        return packet[3] <= self.MAX_HISTORY_RECORDS
+        if packet[3] > self.MAX_HISTORY_RECORDS:
+            return False
+
+        block_timestamp = struct.unpack_from("<I", packet, 4)[0]
+        latest_plausible_timestamp = int(
+            datetime.now(timezone.utc).timestamp()
+        ) + 24 * 60 * 60
+
+        # 0xFFFFFFFF is an invalid/uninitialized device timestamp, not a
+        # real Unix timestamp. Reject other impossible future timestamps too.
+        return 0 < block_timestamp <= latest_plausible_timestamp
 
     # History decoder
     @classmethod
@@ -489,7 +506,7 @@ class WaveMini(WaveGeneric):
         )
 
     # History collection
-    async def collect_history(self, hours=1, full=False, timeout=None):
+    async def collect_history(self, hours=1, full=False, timeout=None, response=False):
         """Collect and store Wave Mini history."""
 
         if full:
@@ -504,11 +521,12 @@ class WaveMini(WaveGeneric):
         transfer = await super().collect_history(
             requested_blocks=requested_packets,
             timeout=timeout,
+            response=response,
         )
 
-        transfer["complete"] = (
-            transfer["complete"] or transfer["device_confirmed"]
-        )
+        # The generic collector marks completion only after receiving the
+        # expected number of unique blocks. A command response alone is not
+        # enough; the history notifications may still be in flight.
 
         blocks = [
             self.decode_history_block(packet)
@@ -542,8 +560,20 @@ class WaveMini(WaveGeneric):
             f"Blocks received this poll: "
             f"{transfer['received_blocks']}/{requested_packets}"
         )
-        print(f"Total unique blocks stored: {result['retrieval']['total_blocks']}")
-        print(f"Total unique readings stored: {result['retrieval']['total_records']}")
+        retrieval_result = result["retrieval"]
+        print(f"New blocks added: {retrieval_result.get('blocks_added', 0)}")
+        print(f"New readings added: {retrieval_result.get('records_added', 0)}")
+        print(
+            "Existing readings unchanged: "
+            f"{retrieval_result.get('records_unchanged', 0)}"
+        )
+        print(f"Readings updated: {retrieval_result.get('records_updated', 0)}")
+        print(
+            "Blocks rejected (invalid timestamp): "
+            f"{retrieval_result.get('blocks_rejected_invalid_timestamp', 0)}"
+        )
+        print(f"Total unique blocks stored: {retrieval_result['total_blocks']}")
+        print(f"Total unique readings stored: {retrieval_result['total_records']}")
         print(f"Complete: {transfer['complete']}")
         print(
             f"Saved: {self.HISTORY_DIR / f'{self.model_id}_{self.actual_serial or self.SN}.json'}"

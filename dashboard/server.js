@@ -936,27 +936,26 @@ async function handle_api(req, res, url) {
   // Devices
   // ----------------------------------------------
 
-  if (req.method === "GET" && url.pathname === "/api/devices") {
-    const devices = read_devices();
-    const result = await Promise.all(
-      devices.map(device => get_device_data(device))
-    );
+if (req.method === "GET" && url.pathname === "/api/devices") {
+  const devices = read_devices();
+  const result = await Promise.all(
+    devices.map(device => get_device_data(device))
+  );
 
-    return send_json(res, 200, result);
-  }
+  return send_json(res, 200, result);
+}
 
-  if (req.method === "GET" && url.pathname === "/api/data") {
-    const devices = read_devices();
-    const result = await Promise.all(
-      devices.map(device => get_device_data(device))
-    );
+if (req.method === "GET" && url.pathname === "/api/data") {
+  const devices = read_devices();
+  const result = await Promise.all(
+    devices.map(device => get_device_data(device))
+  );
 
-    return send_json(res, 200, {
-      generated_at: new Date().toISOString(),
-      devices: result
-    });
-  }
-
+  return send_json(res, 200, {
+    generated_at: new Date().toISOString(),
+    devices: result
+  });
+}
   // ----------------------------------------------
   // Device health history
   // ----------------------------------------------
@@ -1127,6 +1126,8 @@ async function handle_api(req, res, url) {
 
   if (device_match && req.method === "GET") {
     const serial = decodeURIComponent(device_match[1]);
+    const latest_endpoint =
+      `/api/devices/${encodeURIComponent(serial)}/latest`;
 
     const device = read_devices().find(
       item => String(item.serial) === serial
@@ -1153,14 +1154,21 @@ async function handle_api(req, res, url) {
       ? `${history_endpoint}?${params.toString()}`
       : history_endpoint;
 
-    const [device_data, history, acp] = await Promise.all([
+    const [device_data, history, acp, latest] = await Promise.all([
       get_device_data(device),
       api_get_all(history_url),
-      load_device_acp(device)
+      load_device_acp(device),
+      api_get(latest_endpoint)
     ]);
 
     return send_json(res, 200, {
-      device: device_data,
+      device: {
+        ...device_data,
+        last_reading_timestamp:
+          latest?.record?.timestamp_utc ??
+          device_data.last_reading_timestamp ??
+          null
+      },
       history,
       acp
     });
