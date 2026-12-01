@@ -1,4 +1,7 @@
 
+#!/usr/bin/env python3
+"""Discover Airthings Wave devices and update devices.json."""
+
 import asyncio
 import json
 from pathlib import Path
@@ -15,41 +18,46 @@ DEVICES_FILE = PROJECT_DIR / "devices.json"
 AIRTHINGS_COMPANY_ID = 0x0334
 SCAN_TIMEOUT = 60
 CONNECT_TIMEOUT = 15
-VERIFY_CONNECTION = False
 
 MODEL_CLASSES = (WaveMini, WavePlus)
 
 
+def initialize_registry():
+    if DEVICES_FILE.exists():
+        return
+
+    registry = {
+        "storage_backend": "json",
+        "devices": [],
+    }
+
+    with DEVICES_FILE.open("w") as file:
+        json.dump(registry, file, indent=4)
+        file.write("\n")
+
+    print(f"Created default registry: {DEVICES_FILE}")
+
+
 def load_registry():
-    if not DEVICES_FILE.exists():
-        return {"devices": []}
-
-    with DEVICES_FILE.open("r") as file:
+    with DEVICES_FILE.open() as file:
         return json.load(file)
-
 
 def save_device(device_info):
     registry = load_registry()
     devices = registry.setdefault("devices", [])
 
     existing = next(
-        (
-            device for device in devices
-            if str(device.get("serial")) == device_info["serial"]
-        ),
+        (d for d in devices if str(d.get("serial")) == device_info["serial"]),
         None,
     )
 
     if existing:
         existing.update({
-            "model": device_info["model"],
-            "model_id": device_info["model_id"],
-            "mac": device_info["mac"],
+            key: device_info[key]
+            for key in ("model", "model_id", "mac")
         })
-
         if not existing.get("name"):
             existing["name"] = device_info["name"]
-
         print(f"Updated existing device: {device_info['serial']}")
     else:
         devices.append(device_info)
@@ -68,8 +76,8 @@ def get_serial(advertisement):
     if data is None or len(data) < 4:
         return None
 
-    combined_id = int.from_bytes(data[:4], byteorder="little")
-    return f"{combined_id % 1_000_000:06d}"
+    device_id = int.from_bytes(data[:4], "little")
+    return f"{device_id % 1_000_000:06d}"
 
 
 def identify_model_from_name(device):
@@ -83,7 +91,7 @@ def identify_model_from_name(device):
     return None
 
 
-async def identify_model(client):
+def identify_model(client):
     available_uuids = {
         characteristic.uuid.lower()
         for service in client.services
@@ -91,10 +99,12 @@ async def identify_model(client):
     }
 
     for model_class in MODEL_CLASSES:
-        if model_class.Sensors.CHARACTERISTIC_UUID.lower() in available_uuids:
+        uuid = model_class.Sensors.CHARACTERISTIC_UUID.lower()
+        if uuid in available_uuids:
             return model_class
 
     return None
+
 
 async def identify_device(device, advertisement):
     serial = get_serial(advertisement)
@@ -111,33 +121,24 @@ async def identify_device(device, advertisement):
 
     model_class = identify_model_from_name(device)
 
-    # Connect when the advertisement doesn't identify the model,
-    # or when connection verification is enabled.
-    if model_class is None or VERIFY_CONNECTION:
+    # Use GATT characteristics when the advertisement has no known model name.
+    if model_class is None:
         try:
             async with BleakClient(device, timeout=CONNECT_TIMEOUT) as client:
-                print("Connected. Identifying/verifying model...")
-                verified_model = await identify_model(client)
+                print("Connected. Identifying model...")
+                model_class = identify_model(client)
 
-                if verified_model is None:
-                    print("Could not identify model from GATT characteristics.")
-                    return
+            if model_class is None:
+                print("Could not identify model from GATT characteristics.")
+                return
 
-                if model_class is None:
-                    model_class = verified_model
-                    print("Model identified from GATT characteristics.")
-
-                elif verified_model != model_class:
-                    print("Model verification failed.")
-                    return
-
-                print("Model verified.")
+            print("Model identified from GATT characteristics.")
 
         except Exception as error:
             print(f"Connection/identification failed: {type(error).__name__}: {error}")
             return
 
-    print(f"Model:   {model_class.MODEL_NAME}")
+    print(f"Model:    {model_class.MODEL_NAME}")
     print(f"Model ID: {model_class.MODEL_ID}")
 
     save_device({
@@ -149,8 +150,9 @@ async def identify_device(device, advertisement):
     })
 
 
-
 async def main():
+    initialize_registry()
+
     print("Scanning for Airthings devices...")
     print(f"Scan duration: {SCAN_TIMEOUT} seconds")
 
