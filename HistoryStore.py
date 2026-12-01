@@ -62,6 +62,25 @@ class HistoryStore:
 
         return value
 
+    def get_latest_history_block(self):
+        """Return the latest valid stored history block."""
+
+        if not self.history_file.exists():
+            return None
+
+        existing = json.loads(
+            self.history_file.read_text(encoding="utf-8")
+        )
+
+        blocks = existing.get("blocks", [])
+
+        if not blocks:
+            return None
+
+        return max(
+            blocks,
+            key=lambda block: block["block_timestamp"],
+        )
 
     def merge_and_save_history(
         self,

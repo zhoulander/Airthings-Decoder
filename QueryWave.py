@@ -165,7 +165,6 @@ async def query_device(device_info, args):
             print("RSSI:    Scan skipped.")
 
         print("\nConnecting...")
-        await sensor.connect()
         await sensor.connect(
             verify_identity=(
                 not (
@@ -190,7 +189,7 @@ async def query_device(device_info, args):
             print("\nSkipping device configuration.")
 
         print("\n========== ACP HISTORY ==========")
-       # await sensor.collect_acp()
+        await sensor.collect_acp()
 
         print("\n========== HISTORY ==========")
 

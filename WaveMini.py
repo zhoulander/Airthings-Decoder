@@ -228,6 +228,123 @@ class WaveMini(WaveGeneric):
             "Wave Mini",
             response_timeout,
         )
+    async def validate_device_time(self, client, response_queue):
+        """Check the Mini clock and set it if it is invalid."""
+
+        async def send_and_wait(command, expected_prefix, timeout=5):
+            await client.write_gatt_char(
+                self.ACP_CHARACTERISTIC_UUID,
+                command,
+                response=False,
+            )
+
+            while True:
+                raw = await asyncio.wait_for(
+                    response_queue.get(),
+                    timeout=timeout,
+                )
+
+                if raw.startswith(expected_prefix):
+                    return raw
+
+        # Read current device clock.
+        response = await send_and_wait(
+            bytes.fromhex("6d"),
+            bytes.fromhex("6d 00"),
+        )
+
+        if len(response) != 34:
+            raise RuntimeError(
+                f"Unexpected Mini clock response length: {len(response)}"
+            )
+
+        device_timestamp = struct.unpack_from("<I", response, 30)[0]
+
+        now = int(datetime.now(timezone.utc).timestamp())
+
+        # Accept plausible Unix timestamps; otherwise synchronize.
+        if 1577836800 <= device_timestamp <= now + 86400:
+            print(
+                "Wave Mini clock is valid: "
+                f"{datetime.fromtimestamp(device_timestamp, timezone.utc).isoformat()}",
+                flush=True,
+            )
+            return True
+
+        print(
+            f"Wave Mini clock invalid ({device_timestamp}). Setting device time...",
+            flush=True,
+        )
+
+        set_command = struct.pack("<BI", 0x6F, now)
+
+        acknowledgement = await send_and_wait(
+            set_command,
+            bytes.fromhex("6f 00"),
+        )
+
+        if acknowledgement != bytes.fromhex("6f 00"):
+            raise RuntimeError("Wave Mini did not acknowledge clock setting")
+
+        # Read again and verify.
+        response = await send_and_wait(
+            bytes.fromhex("6d"),
+            bytes.fromhex("6d 00"),
+        )
+
+        verified_timestamp = struct.unpack_from("<I", response, 30)[0]
+
+        if verified_timestamp != now:
+            raise RuntimeError(
+                "Wave Mini clock verification failed: "
+                f"sent {now}, received {verified_timestamp}"
+            )
+
+        print("Wave Mini clock successfully synchronized.", flush=True)
+        return True
+
+    async def send_time(self):
+        """Set the Wave Mini clock using the current Unix timestamp."""
+
+        now = int(datetime.now(timezone.utc).timestamp())
+
+        # Mini uses 0x6F followed by a 32-bit little-endian Unix timestamp.
+        command = struct.pack("<BI", 0x6F, now)
+
+        raw = await self._execute_acp_command(
+            command=command,
+            response_prefix=bytes([0x6F, 0x00]),
+        )
+
+        if len(raw) != 2:
+            raise ValueError(
+                f"Unexpected Wave Mini Set Time response length: {len(raw)}"
+            )
+
+        response_command, confirmation = struct.unpack("<BB", raw)
+
+        if response_command != 0x6F:
+            raise ValueError(
+                f"Unexpected Set Time response command: 0x{response_command:02X}"
+            )
+
+        return {
+            "sent_timestamp": now,
+            "sent_time_utc": datetime.fromtimestamp(
+                now, timezone.utc
+            ).isoformat(),
+            "confirmation": confirmation,
+            "success": confirmation == 0,
+            "raw_hex": raw.hex(" "),
+        }
+
+    async def prepare_history(self):
+        await self.client.write_gatt_char(
+            self.ACP_UUID,
+            bytes.fromhex("03 00"),
+            response=False,
+        )
+        await asyncio.sleep(0.3)
 
     # History request and response
     def report_history_packet(self, packet, received, requested):

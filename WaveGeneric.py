@@ -649,6 +649,7 @@ class WaveGeneric:
         """Calculate the number of blocks to retrieve, including overlap."""
         return latest_index - checkpoint_index + 1
 
+
     async def collect_history_since(
         self,
         block_id,
@@ -656,61 +657,63 @@ class WaveGeneric:
         max_blocks=80 * 24 - 1,
     ):
         """
-        Collect history since a previously stored block.
+        Estimate required history from the latest locally saved block.
 
-        Device-specific position handling and collection are delegated
-        to the device implementation.
+        No history-position probe is sent to the device.
+        The requested packet count is calculated from elapsed time.
         """
 
         if type(max_blocks) is not int or max_blocks < 2:
             raise ValueError("max_blocks must be an integer >= 2")
 
-        state = await self._get_history_sync_state()
-
-        series_id = state["series_id"]
-        latest_index = state["latest_index"]
-        available_blocks = state["available_blocks"]
-
-        if available_blocks <= 0:
-            raise RuntimeError("Device reported no available history.")
-
-        if block_id is None:
-            reason = "No checkpoint supplied"
-            wanted_blocks = available_blocks
-
-        else:
-            since_series, since_index = self._parse_history_checkpoint(
-                block_id
+        if self.PACKET_DURATION_MINUTES is None:
+            raise RuntimeError(
+                "Packet duration is not configured for this device."
             )
 
-            if since_series != series_id:
-                reason = "Series changed (possible device reset)"
-                wanted_blocks = available_blocks
+        latest_block = self.get_latest_history_block()
 
-            else:
-                if since_index > latest_index:
-                    raise RuntimeError(
-                        "Checkpoint is ahead of the device's latest "
-                        "history block."
-                    )
+        if latest_block is None:
+            reason = "No locally saved history"
+            last_timestamp = None
+            wanted_blocks = max_blocks
 
-                reason = "Continuing existing series"
-
-                # Include the checkpoint as an overlap.
-                wanted_blocks = self._count_history_blocks_since(
-                    since_index,
-                    latest_index,
+        else:
+            try:
+                last_timestamp = int(
+                    latest_block["block_timestamp"]
                 )
+            except (KeyError, TypeError, ValueError):
+                raise RuntimeError(
+                    "Latest saved history block has no valid timestamp."
+                )
+
+            if last_timestamp <= 0:
+                raise RuntimeError(
+                    "Latest saved history timestamp is invalid."
+                )
+
+            now = int(datetime.now(timezone.utc).timestamp())
+
+            elapsed_seconds = max(0, now - last_timestamp)
+            packet_seconds = self.PACKET_DURATION_MINUTES * 60
+
+            elapsed_blocks = math.ceil(
+                elapsed_seconds / packet_seconds
+            )
+
+            # Include one previously saved block as an overlap.
+            wanted_blocks = max(2, elapsed_blocks + 1)
+            reason = "Calculated from latest locally saved block"
 
         requested_blocks = min(wanted_blocks, max_blocks)
 
         print("========== HISTORY CATCH-UP ==========")
         print(f"Reason: {reason}")
-        print(f"Checkpoint: {block_id}")
-        print(f"Current series: {series_id}")
-        print(f"Latest index: {latest_index}")
+        print(f"Latest saved timestamp: {last_timestamp}")
         print(f"Blocks needed: {wanted_blocks}")
         print(f"Blocks requested: {requested_blocks}")
+        print(f"Maximum blocks: {max_blocks}")
 
         result = await self._collect_history_blocks(
             requested_blocks=requested_blocks,
@@ -719,8 +722,7 @@ class WaveGeneric:
 
         result["retrieval"]["catch_up"] = {
             "since": block_id,
-            "series_id": series_id,
-            "latest_index": latest_index,
+            "last_saved_timestamp": last_timestamp,
             "wanted_blocks": wanted_blocks,
             "requested_blocks": requested_blocks,
             "max_blocks": max_blocks,
@@ -728,6 +730,7 @@ class WaveGeneric:
         }
 
         return result
+
 
 
     async def collect_history(
@@ -771,6 +774,7 @@ class WaveGeneric:
         packets = []
         seen_packets = {}
         command_responses = []
+        acp_response_queue = asyncio.Queue()
 
         notification_count = 0
         duplicate_count = 0
@@ -788,6 +792,7 @@ class WaveGeneric:
 
             raw = bytes(data)
             command_responses.append(raw)
+            acp_response_queue.put_nowait(raw)
 
             if hasattr(self, "handle_history_command"):
                 result = self.handle_history_command(raw)
@@ -888,6 +893,25 @@ class WaveGeneric:
                 command_handler,
             )
             command_notify_started = True
+
+            # Validate/synchronize the Mini clock before history operations.
+            validate_time = getattr(self, "validate_device_time", None)
+
+            if validate_time is not None:
+                await validate_time(client, acp_response_queue)
+                
+            # Wave Mini performs its compatible preparation here.
+            prepare_history = getattr(
+                self,
+                "prepare_history_request",
+                None,
+            )
+
+            if prepare_history is not None:
+                await prepare_history(
+                    client,
+                    acp_response_queue,
+                )
 
             await client.start_notify(
                 self.HISTORY_DATA_CHARACTERISTIC_UUID,

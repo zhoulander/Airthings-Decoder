@@ -855,7 +855,7 @@ class WavePlus(WaveGeneric):
         requested_hours = requested_blocks - 1
         self._history_request_hours = requested_hours
 
-        print("========== WAVE+ HISTORY REQUEST ==========")
+        print("========== WAVE PLUS HISTORY REQUEST ==========")
         print(f"Metadata: {available_blocks}")
         print(f"Requested hours: {requested_hours}")
         print(f"Expected blocks: {requested_blocks}")
@@ -938,7 +938,7 @@ class WavePlus(WaveGeneric):
             storage_dir=self.HISTORY_DIR,
         )
 
-        print("========== WAVE+ HISTORY SUMMARY ==========")
+        print("========== WAVE PLUS HISTORY SUMMARY ==========")
         print(f"Metadata record count: {available_blocks}")
         print(f"Requested blocks: {requested_blocks}")
 
