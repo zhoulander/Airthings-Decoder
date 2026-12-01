@@ -24,7 +24,7 @@ class WaveMini(WaveGeneric):
     HOURS = 168  # Protocol field; purpose not fully understood for Mini.
 
     ROUTINE_PACKETS = 3
-    FULL_PACKETS = 5000  # Up to ~208 days; excess packets return empty notifications.
+    FULL_PACKETS = 5000
 
     HISTORY_PACKET_LENGTH = 205
     MAX_HISTORY_RECORDS = 12
@@ -77,6 +77,7 @@ class WaveMini(WaveGeneric):
         return f"{major}.{minor}.{patch}"
 
     # ACP decoder
+
     def decode_acp_response(self, raw):
         """Decode Wave Mini ACP response fields."""
 
@@ -111,6 +112,7 @@ class WaveMini(WaveGeneric):
         }
 
     # Configuration
+
     async def collect_config(self, response_timeout=None):
         """
         Read and decode the Wave Mini configuration.
@@ -138,13 +140,12 @@ class WaveMini(WaveGeneric):
             raw = bytes(data)
 
             if not raw.startswith(self.CONFIG_READ_COMMAND):
-                print("Ignoring unrelated ACP response.")
+                self._debug("Ignoring unrelated ACP response.")
                 return
 
-            print(
+            self._debug(
                 "Configuration response received:",
                 raw.hex(" ").upper(),
-                flush=True,
             )
 
             responses.append(raw)
@@ -169,10 +170,9 @@ class WaveMini(WaveGeneric):
 
             await asyncio.sleep(0.5)
 
-            print(
+            self._debug(
                 "Requesting Wave Mini configuration:",
                 self.CONFIG_READ_COMMAND.hex(" "),
-                flush=True,
             )
 
             await client.write_gatt_char(
@@ -209,7 +209,7 @@ class WaveMini(WaveGeneric):
 
         print("\n========== WAVE MINI CONFIGURATION ==========")
         print_config(config)
-        print("\nConfiguration read successful.")
+        print("\nConfiguration read successful.", flush=True)
 
         return config
 
@@ -229,12 +229,134 @@ class WaveMini(WaveGeneric):
             response_timeout,
         )
 
+    # Device clock
+
+    async def validate_device_time(self, client, response_queue):
+        """Check the Mini clock and set it if it is invalid."""
+
+        async def send_and_wait(command, expected_prefix, timeout=5):
+            await client.write_gatt_char(
+                self.ACP_CHARACTERISTIC_UUID,
+                command,
+                response=False,
+            )
+
+            while True:
+                raw = await asyncio.wait_for(
+                    response_queue.get(),
+                    timeout=timeout,
+                )
+
+                if raw.startswith(expected_prefix):
+                    return raw
+
+        # Read current device clock.
+        response = await send_and_wait(
+            bytes.fromhex("6d"),
+            bytes.fromhex("6d 00"),
+        )
+
+        if len(response) != 34:
+            raise RuntimeError(
+                f"Unexpected Mini clock response length: {len(response)}"
+            )
+
+        device_timestamp = struct.unpack_from("<I", response, 30)[0]
+        now = int(datetime.now(timezone.utc).timestamp())
+
+        # Accept plausible Unix timestamps; otherwise synchronize.
+        if 1577836800 <= device_timestamp <= now + 86400:
+            print(
+                "Wave Mini clock is valid: "
+                f"{datetime.fromtimestamp(device_timestamp, timezone.utc).isoformat()}",
+                flush=True,
+            )
+            return True
+
+        print(
+            f"Wave Mini clock invalid ({device_timestamp}). "
+            "Setting device time...",
+            flush=True,
+        )
+
+        set_command = struct.pack("<BI", 0x6F, now)
+
+        acknowledgement = await send_and_wait(
+            set_command,
+            bytes.fromhex("6f 00"),
+        )
+
+        if acknowledgement != bytes.fromhex("6f 00"):
+            raise RuntimeError("Wave Mini did not acknowledge clock setting")
+
+        # Read again and verify.
+        response = await send_and_wait(
+            bytes.fromhex("6d"),
+            bytes.fromhex("6d 00"),
+        )
+
+        verified_timestamp = struct.unpack_from("<I", response, 30)[0]
+
+        if verified_timestamp != now:
+            raise RuntimeError(
+                "Wave Mini clock verification failed: "
+                f"sent {now}, received {verified_timestamp}"
+            )
+
+        print("Wave Mini clock successfully synchronized.", flush=True)
+        return True
+
+    async def send_time(self):
+        """Set the Wave Mini clock using the current Unix timestamp."""
+
+        now = int(datetime.now(timezone.utc).timestamp())
+
+        # Mini uses 0x6F followed by a 32-bit little-endian Unix timestamp.
+        command = struct.pack("<BI", 0x6F, now)
+
+        raw = await self._execute_acp_command(
+            command=command,
+            response_prefix=bytes([0x6F, 0x00]),
+        )
+
+        if len(raw) != 2:
+            raise ValueError(
+                f"Unexpected Wave Mini Set Time response length: {len(raw)}"
+            )
+
+        response_command, confirmation = struct.unpack("<BB", raw)
+
+        if response_command != 0x6F:
+            raise ValueError(
+                f"Unexpected Set Time response command: 0x{response_command:02X}"
+            )
+
+        return {
+            "sent_timestamp": now,
+            "sent_time_utc": datetime.fromtimestamp(
+                now, timezone.utc
+            ).isoformat(),
+            "confirmation": confirmation,
+            "success": confirmation == 0,
+            "raw_hex": raw.hex(" "),
+        }
+
+    async def prepare_history(self):
+        await self.client.write_gatt_char(
+            self.ACP_UUID,
+            bytes.fromhex("03 00"),
+            response=False,
+        )
+        await asyncio.sleep(0.3)
+
     # History request and response
+
     def report_history_packet(self, packet, received, requested):
         """Report a received Wave Mini history block and its UTC time."""
 
         packet = bytes(packet)
         block_timestamp = struct.unpack_from("<I", packet, 4)[0]
+
         block_time_utc = datetime.fromtimestamp(
             block_timestamp,
             timezone.utc,
@@ -251,13 +373,10 @@ class WaveMini(WaveGeneric):
         """Build the Wave Mini history request."""
 
         return struct.pack(
- #           "<BHHHH",
             "<BHH",
             0x01,
             self.MODE,
             requested_blocks - 1,
-#            self.HOURS,
-#            0,
         )
 
     def handle_history_command(self, data):
@@ -314,6 +433,7 @@ class WaveMini(WaveGeneric):
         return 0 <= response_count <= requested_blocks
 
     # History packet validation
+
     def get_history_packet_identity(self, packet):
         """Identify a history block by ID and timestamp."""
 
@@ -337,15 +457,16 @@ class WaveMini(WaveGeneric):
             return False
 
         block_timestamp = struct.unpack_from("<I", packet, 4)[0]
+
         latest_plausible_timestamp = int(
             datetime.now(timezone.utc).timestamp()
         ) + 24 * 60 * 60
 
-        # 0xFFFFFFFF is an invalid/uninitialized device timestamp, not a
-        # real Unix timestamp. Reject other impossible future timestamps too.
+        # Reject uninitialized and impossible future timestamps.
         return 0 < block_timestamp <= latest_plausible_timestamp
 
     # History decoder
+
     @classmethod
     def decode_history_block(cls, data):
         """Decode one 205-byte Wave Mini history packet."""
@@ -416,6 +537,7 @@ class WaveMini(WaveGeneric):
             "records": records,
         }
 
+    # History synchronization
 
     async def _get_history_sync_state(self):
         """Get the latest Wave Mini history position from the device."""
@@ -474,10 +596,7 @@ class WaveMini(WaveGeneric):
         """Estimate elapsed hourly packets, including safety overlap."""
 
         elapsed_seconds = max(0, latest_index - checkpoint_index)
-
-        elapsed_hours = (
-            elapsed_seconds + 3599
-        ) // 3600
+        elapsed_hours = (elapsed_seconds + 3599) // 3600
 
         # One checkpoint overlap plus one extra safety block.
         return max(2, elapsed_hours + 2)
@@ -506,7 +625,14 @@ class WaveMini(WaveGeneric):
         )
 
     # History collection
-    async def collect_history(self, hours=1, full=False, timeout=None, response=False):
+
+    async def collect_history(
+        self,
+        hours=1,
+        full=False,
+        timeout=None,
+        response=False,
+    ):
         """Collect and store Wave Mini history."""
 
         if full:
@@ -524,14 +650,11 @@ class WaveMini(WaveGeneric):
             response=response,
         )
 
-        # The generic collector marks completion only after receiving the
-        # expected number of unique blocks. A command response alone is not
-        # enough; the history notifications may still be in flight.
-
         blocks = [
             self.decode_history_block(packet)
             for packet in transfer["packets"]
         ]
+
         blocks.sort(key=lambda block: block["block_timestamp"])
 
         command_responses = [
@@ -554,29 +677,28 @@ class WaveMini(WaveGeneric):
             storage_dir=self.HISTORY_DIR,
         )
 
-        print("========== MINI HISTORY SUMMARY ==========")
-        print(f"Requested history: {hours} hours ({requested_packets} packets)")
-        print(
-            f"Blocks received this poll: "
-            f"{transfer['received_blocks']}/{requested_packets}"
-        )
-        retrieval_result = result["retrieval"]
-        print(f"New blocks added: {retrieval_result.get('blocks_added', 0)}")
-        print(f"New readings added: {retrieval_result.get('records_added', 0)}")
-        print(
-            "Existing readings unchanged: "
-            f"{retrieval_result.get('records_unchanged', 0)}"
-        )
-        print(f"Readings updated: {retrieval_result.get('records_updated', 0)}")
-        print(
-            "Blocks rejected (invalid timestamp): "
-            f"{retrieval_result.get('blocks_rejected_invalid_timestamp', 0)}"
-        )
-        print(f"Total unique blocks stored: {retrieval_result['total_blocks']}")
-        print(f"Total unique readings stored: {retrieval_result['total_records']}")
+        # Keep this summary visible: the dashboard/collector relies on
+        # clear completion and storage information.
+        retrieval = result["retrieval"]
+
+        print("\n========== MINI HISTORY SUMMARY ==========")
+        print(f"Requested: {hours} hours ({requested_packets} packets)")
+        print(f"Received: {transfer['received_blocks']}/{requested_packets} blocks")
+        print(f"Added: {retrieval.get('blocks_added', 0)} blocks, "
+              f"{retrieval.get('records_added', 0)} readings")
+        print(f"Unchanged: {retrieval.get('records_unchanged', 0)} readings")
+        print(f"Updated: {retrieval.get('records_updated', 0)} readings")
+        print(f"Rejected: {retrieval.get('blocks_rejected_invalid_timestamp', 0)} blocks")
+        print(f"Stored: {retrieval['total_blocks']} blocks, "
+              f"{retrieval['total_records']} readings")
         print(f"Complete: {transfer['complete']}")
-        print(
-            f"Saved: {self.HISTORY_DIR / f'{self.model_id}_{self.actual_serial or self.SN}.json'}"
+
+        store = self._history_store()
+        saved_to = (
+            "SQLite database"
+            if store.backend == "sqlite"
+            else self.HISTORY_DIR / f"{self.model_id}_{self.actual_serial or self.SN}.json"
         )
+        print(f"Saved: {saved_to}")
 
         return result

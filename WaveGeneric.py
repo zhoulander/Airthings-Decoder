@@ -1,3 +1,4 @@
+
 """
 Generic Airthings Wave device class.
 
@@ -7,7 +8,6 @@ are implemented by individual model classes.
 """
 
 import asyncio
-import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
@@ -70,6 +70,9 @@ class WaveGeneric:
         self.SN = str(SerialNumber).strip()
         self.MacAddr = MAC
 
+        # Enable detailed diagnostic output with --verbose.
+        self.verbose = False
+
         self.sensors = self.Sensors()
         self.actual_serial = None
         self.model_id = None
@@ -79,9 +82,30 @@ class WaveGeneric:
         self.periph = None
         self.curr_val_char = None
 
+    def _debug(self, *args, **kwargs):
+        """Print diagnostic output only when verbose mode is enabled."""
+        if self.verbose:
+            print(*args, **kwargs)
+
     @staticmethod
     def timestamp():
         return datetime.now(timezone.utc).isoformat()
+
+    def _history_store(self, storage_dir=None):
+        """Return the configured HistoryStore for this device."""
+
+        if self.model_id is None:
+            raise RuntimeError(
+                "Device model is unknown. Connect before accessing history."
+            )
+
+        serial = self.actual_serial or self.SN
+
+        return HistoryStore(
+            model_id=self.model_id,
+            serial=serial,
+            storage_dir=storage_dir or self.HISTORY_DIR,
+        )
 
     @staticmethod
     def _normalize_serial(serial):
@@ -167,11 +191,11 @@ class WaveGeneric:
             }
 
         finally:
-            # Always release this temporary client, including when its
-            # connection attempt or identity read is cancelled partway through.
+            # Always release this temporary client.
             try:
                 await client.disconnect()
             except BaseException as cleanup_error:
+                # Cleanup failures are unusual and worth retaining in logs.
                 print(
                     "Identity cleanup error: "
                     f"{type(cleanup_error).__name__}: {cleanup_error}",
@@ -181,7 +205,7 @@ class WaveGeneric:
     async def discover(self):
         """Find a device by verifying its GATT serial number."""
 
-        print(f"Scanning for device {self.SN}...")
+        self._debug(f"Scanning for device {self.SN}...")
 
         discovered = await BleakScanner.discover(
             timeout=self.DISCOVERY_TIMEOUT,
@@ -195,10 +219,12 @@ class WaveGeneric:
             try:
                 identity = await self.identify_device(device)
             except Exception as exc:
-                print(f"Could not identify device at {address}: {exc}")
+                self._debug(
+                    f"Could not identify device at {address}: {exc}"
+                )
                 continue
 
-            print(
+            self._debug(
                 f"Found candidate: {identity['model']} "
                 f"serial {identity['serial']}"
             )
@@ -211,7 +237,8 @@ class WaveGeneric:
 
                 print(
                     f"Found {self.model_name} "
-                    f"serial {self.actual_serial} at {address}"
+                    f"serial {self.actual_serial} at {address}",
+                    flush=True,
                 )
 
                 return address
@@ -227,6 +254,7 @@ class WaveGeneric:
         caller already selected a trusted BLE address and wants to avoid the
         extra serial GATT read and startup characteristic checks.
         """
+
         if self.client is not None and self.client.is_connected:
             return
 
@@ -237,7 +265,7 @@ class WaveGeneric:
             self.MacAddr,
             timeout=self.CONNECTION_TIMEOUT,
         )
-        # Keep the client reachable so outer cancellation cleanup can see it.
+
         self.client = client
         self.periph = client
 
@@ -298,10 +326,11 @@ class WaveGeneric:
                     )
 
                 self.curr_val_char = sensor_char
+
             else:
                 # The caller already chose the device and model from its
-                # registry. History/config methods still validate the exact
-                # characteristics they use when those operations begin.
+                # registry. History/config methods validate their own
+                # characteristics when those operations begin.
                 self.actual_serial = self.SN
                 self.model_id = getattr(type(self), "MODEL_ID", None)
                 self.model_name = getattr(
@@ -309,11 +338,9 @@ class WaveGeneric:
                 )
                 self.curr_val_char = None
 
-            print(f"Connected to Airthings device {self.SN}")
+            print(f"Connected to Airthings device {self.SN}", flush=True)
 
         except BaseException:
-            # wait_for() cancels this coroutine on timeout. Attempt cleanup
-            # even if connect() was interrupted before is_connected updated.
             try:
                 await client.disconnect()
             except BaseException as cleanup_error:
@@ -394,17 +421,16 @@ class WaveGeneric:
         def notification_handler(sender, data):
             raw = bytes(data)
 
-            print(
+            self._debug(
                 "RAW ACP NOTIFICATION:",
                 raw.hex(" ").upper(),
-                flush=True,
             )
 
             if raw.startswith(self.CONFIG_READ_COMMAND):
                 responses.append(raw)
                 response_event.set()
             else:
-                print("Ignoring unrelated ACP response.")
+                self._debug("Ignoring unrelated ACP response.")
 
         try:
             characteristic = client.services.get_characteristic(
@@ -422,7 +448,7 @@ class WaveGeneric:
 
             await asyncio.sleep(0.5)
 
-            print(f"Reading current {device_name} configuration...")
+            self._debug(f"Reading current {device_name} configuration...")
 
             await client.write_gatt_char(
                 self.ACP_CHARACTERISTIC_UUID,
@@ -437,18 +463,18 @@ class WaveGeneric:
 
             initial_config = decode_config(responses[-1])
 
-            print("\nCurrent configuration:")
-            print_config(initial_config)
+            self._debug("\nCurrent configuration:")
+            if self.verbose:
+                print_config(initial_config)
 
             command = encode_config_write(config)
 
             response_event.clear()
             responses.clear()
 
-            print(
+            self._debug(
                 f"\nWriting {device_name} configuration:",
                 command.hex(" ").upper(),
-                flush=True,
             )
 
             await client.write_gatt_char(
@@ -457,7 +483,7 @@ class WaveGeneric:
                 response=False,
             )
 
-            print("Write command sent. Waiting for device response...")
+            self._debug("Write command sent. Waiting for device response...")
 
             try:
                 await asyncio.wait_for(
@@ -467,11 +493,14 @@ class WaveGeneric:
 
                 post_write = decode_config(responses[-1])
 
-                print("\nPost-write configuration notification received:")
-                print_config(post_write)
+                self._debug(
+                    "\nPost-write configuration notification received:"
+                )
+                if self.verbose:
+                    print_config(post_write)
 
             except asyncio.TimeoutError:
-                print(
+                self._debug(
                     "No automatic configuration notification received. "
                     "Continuing to explicit readback."
                 )
@@ -481,7 +510,9 @@ class WaveGeneric:
 
             await asyncio.sleep(0.5)
 
-            print(f"\nRequesting explicit {device_name} readback...")
+            self._debug(
+                f"\nRequesting explicit {device_name} readback..."
+            )
 
             await client.write_gatt_char(
                 self.ACP_CHARACTERISTIC_UUID,
@@ -502,41 +533,29 @@ class WaveGeneric:
             )
             print_config(verified)
 
-            print("\nConfiguration readback successful.")
+            print("\nConfiguration readback successful.", flush=True)
 
             return verified
 
         finally:
             try:
-                if notify_started and client is not None and client.is_connected:
+                if (
+                    notify_started
+                    and client is not None
+                    and client.is_connected
+                ):
                     await client.stop_notify(self.ACP_CHARACTERISTIC_UUID)
             finally:
                 if connected_here:
                     await self.disconnect()
 
-    @property
-    def acp_file(self):
-        serial = self.actual_serial or self.SN
-        return self.HISTORY_DIR / f"{self.model_id}_{serial}_acp.json"
-
     def save_history(self, new_blocks, retrieval, storage_dir=None):
-        if self.model_id is None:
-            raise RuntimeError(
-                "Device model is unknown. Connect before saving history."
-            )
-
-        serial = self.actual_serial or self.SN
-
-        store = HistoryStore(
-            model_id=self.model_id,
-            serial=serial,
-            storage_dir=storage_dir or self.HISTORY_DIR,
-        )
+        store = self._history_store(storage_dir)
 
         device = {
             "name": self.model_name,
             "model_id": self.model_id,
-            "serial": serial,
+            "serial": self.actual_serial or self.SN,
             "address": self.MacAddr,
         }
 
@@ -584,51 +603,14 @@ class WaveGeneric:
             flush=True,
         )
 
-    
     # Generic history catch-up interface
 
     def get_latest_history_block(self):
         """Return the latest chronologically stored history block."""
-
-        if self.model_id is None:
-            raise RuntimeError(
-                "Device model is unknown. Connect before reading history."
-            )
-
-        serial = self.actual_serial or self.SN
-
-        store = HistoryStore(
-            model_id=self.model_id,
-            serial=serial,
-            storage_dir=self.HISTORY_DIR,
-        )
-
-        if not store.history_file.exists():
-            return None
-
-        existing = json.loads(
-            store.history_file.read_text(encoding="utf-8")
-        )
-
-        blocks = existing.get("blocks", [])
-
-        if not blocks:
-            return None
-
-        return max(
-            blocks,
-            key=lambda block: block["block_timestamp"],
-        )
+        return self._history_store().get_latest_history_block()
 
     async def _get_history_sync_state(self):
-        """
-        Return the device's current history position.
-
-        Expected keys:
-            series_id: identifier for the current history series
-            latest_index: latest available block index
-            available_blocks: number of available blocks
-        """
+        """Return the device's current history position."""
         raise NotImplementedError(
             "Device must implement _get_history_sync_state()."
         )
@@ -656,61 +638,67 @@ class WaveGeneric:
         max_blocks=80 * 24 - 1,
     ):
         """
-        Collect history since a previously stored block.
+        Estimate required history from the latest locally saved block.
 
-        Device-specific position handling and collection are delegated
-        to the device implementation.
+        No history-position probe is sent to the device.
+        The requested packet count is calculated from elapsed time.
         """
 
         if type(max_blocks) is not int or max_blocks < 2:
             raise ValueError("max_blocks must be an integer >= 2")
 
-        state = await self._get_history_sync_state()
-
-        series_id = state["series_id"]
-        latest_index = state["latest_index"]
-        available_blocks = state["available_blocks"]
-
-        if available_blocks <= 0:
-            raise RuntimeError("Device reported no available history.")
-
-        if block_id is None:
-            reason = "No checkpoint supplied"
-            wanted_blocks = available_blocks
-
-        else:
-            since_series, since_index = self._parse_history_checkpoint(
-                block_id
+        if self.PACKET_DURATION_MINUTES is None:
+            raise RuntimeError(
+                "Packet duration is not configured for this device."
             )
 
-            if since_series != series_id:
-                reason = "Series changed (possible device reset)"
-                wanted_blocks = available_blocks
+        latest_block = self.get_latest_history_block()
 
-            else:
-                if since_index > latest_index:
-                    raise RuntimeError(
-                        "Checkpoint is ahead of the device's latest "
-                        "history block."
-                    )
+        if latest_block is None:
+            reason = "No locally saved history"
+            last_timestamp = None
+            wanted_blocks = max_blocks
 
-                reason = "Continuing existing series"
-
-                # Include the checkpoint as an overlap.
-                wanted_blocks = self._count_history_blocks_since(
-                    since_index,
-                    latest_index,
+        else:
+            try:
+                last_timestamp = int(
+                    latest_block["block_timestamp"]
                 )
+            except (KeyError, TypeError, ValueError):
+                raise RuntimeError(
+                    "Latest saved history block has no valid timestamp."
+                )
+
+            if last_timestamp <= 0:
+                raise RuntimeError(
+                    "Latest saved history timestamp is invalid."
+                )
+
+            now = int(datetime.now(timezone.utc).timestamp())
+
+            elapsed_seconds = max(0, now - last_timestamp)
+            packet_seconds = self.PACKET_DURATION_MINUTES * 60
+
+            elapsed_blocks = math.ceil(
+                elapsed_seconds / packet_seconds
+            )
+
+            # Include one previously saved block as an overlap.
+            wanted_blocks = max(2, elapsed_blocks + 1)
+            reason = "Calculated from latest locally saved block"
 
         requested_blocks = min(wanted_blocks, max_blocks)
 
-        print("========== HISTORY CATCH-UP ==========")
-        print(f"Reason: {reason}")
-        print(f"Checkpoint: {block_id}")
-        print(f"Current series: {series_id}")
-        print(f"Latest index: {latest_index}")
-        print(f"Blocks needed: {wanted_blocks}")
-        print(f"Blocks requested: {requested_blocks}")
+        print(
+            f"History catch-up: {requested_blocks} blocks "
+            f"(latest saved: {last_timestamp})",
+            flush=True,
+        )
+
+        self._debug(
+            f"Catch-up reason: {reason}; "
+            f"needed: {wanted_blocks}; maximum: {max_blocks}"
+        )
 
         result = await self._collect_history_blocks(
             requested_blocks=requested_blocks,
@@ -719,8 +707,7 @@ class WaveGeneric:
 
         result["retrieval"]["catch_up"] = {
             "since": block_id,
-            "series_id": series_id,
-            "latest_index": latest_index,
+            "last_saved_timestamp": last_timestamp,
             "wanted_blocks": wanted_blocks,
             "requested_blocks": requested_blocks,
             "max_blocks": max_blocks,
@@ -728,7 +715,6 @@ class WaveGeneric:
         }
 
         return result
-
 
     async def collect_history(
         self, requested_blocks, timeout=None, response: bool = True
@@ -771,6 +757,7 @@ class WaveGeneric:
         packets = []
         seen_packets = {}
         command_responses = []
+        acp_response_queue = asyncio.Queue()
 
         notification_count = 0
         duplicate_count = 0
@@ -788,10 +775,11 @@ class WaveGeneric:
 
             raw = bytes(data)
             command_responses.append(raw)
+            acp_response_queue.put_nowait(raw)
 
             if hasattr(self, "handle_history_command"):
                 result = self.handle_history_command(raw)
-                print(f"Decoded history response: {result}", flush=True)
+                self._debug(f"Decoded history response: {result}")
 
                 if result.get("status") == "error":
                     request_rejected = True
@@ -806,23 +794,25 @@ class WaveGeneric:
                 if result.get("status") == "success":
                     reported_blocks = result.get("reported_packets")
 
-            print(
-                f"History command response: {raw.hex(' ')}",
-                flush=True,
+            self._debug(
+                f"History command response: {raw.hex(' ')}"
             )
 
             if self.is_history_complete_response(raw, requested_blocks):
                 device_confirmed = True
+
                 if reported_blocks is not None:
                     expected_notification_count = min(
                         requested_blocks,
                         max(0, reported_blocks),
                     )
+
                 print(
                     "Device reported history completion; "
                     f"waiting for {expected_notification_count} unique packets.",
                     flush=True,
                 )
+
                 if len(packets) >= expected_notification_count:
                     history_complete.set()
 
@@ -832,9 +822,8 @@ class WaveGeneric:
             raw = bytes(data)
 
             if not self.is_valid_history_packet(raw):
-                print(
-                    f"Ignoring invalid history packet ({len(raw)} bytes)",
-                    flush=True,
+                self._debug(
+                    f"Ignoring invalid history packet ({len(raw)} bytes)"
                 )
                 return
 
@@ -847,17 +836,17 @@ class WaveGeneric:
                 original = seen_packets[identity]
                 identical = original == raw
 
-                print(
+                self._debug(
                     f"DUPLICATE: {identity} | "
                     f"identical={identical} | "
-                    f"notification #{notification_count}",
-                    flush=True,
+                    f"notification #{notification_count}"
                 )
                 return
 
             seen_packets[identity] = raw
             packets.append(raw)
 
+            # Keep per-block progress visible to the collector.
             self.report_history_packet(
                 raw,
                 len(packets),
@@ -888,6 +877,25 @@ class WaveGeneric:
                 command_handler,
             )
             command_notify_started = True
+
+            # Validate/synchronize the Mini clock before history operations.
+            validate_time = getattr(self, "validate_device_time", None)
+
+            if validate_time is not None:
+                await validate_time(client, acp_response_queue)
+
+            # Wave Mini performs its compatible preparation here.
+            prepare_history = getattr(
+                self,
+                "prepare_history_request",
+                None,
+            )
+
+            if prepare_history is not None:
+                await prepare_history(
+                    client,
+                    acp_response_queue,
+                )
 
             await client.start_notify(
                 self.HISTORY_DATA_CHARACTERISTIC_UUID,
@@ -980,10 +988,8 @@ class WaveGeneric:
         if response_timeout is None:
             response_timeout = self.ACP_RESPONSE_TIMEOUT
 
-        if output_file is None:
-            output_file = self.acp_file
-
-        output_file = Path(output_file)
+        if output_file is not None:
+            output_file = Path(output_file)
 
         connected_here = (
             self.client is None or not self.client.is_connected
@@ -1019,9 +1025,9 @@ class WaveGeneric:
             responses.append(record)
             response_event.set()
 
-            print("\nACP response received:")
-            print("Length:", len(raw))
-            print("Hex:", raw.hex(" "))
+            self._debug("\nACP response received:")
+            self._debug("Length:", len(raw))
+            self._debug("Hex:", raw.hex(" "))
 
         notify_started = False
 
@@ -1042,8 +1048,10 @@ class WaveGeneric:
 
             await asyncio.sleep(1)
 
-            print("Sending ACP command:", self.ACP_COMMAND.hex(" "))
+            self._debug("Sending ACP command:", self.ACP_COMMAND.hex(" "))
+
             request_start_time = asyncio.get_running_loop().time()
+
             await client.write_gatt_char(
                 self.ACP_CHARACTERISTIC_UUID,
                 self.ACP_COMMAND,
@@ -1061,20 +1069,15 @@ class WaveGeneric:
                 while True:
                     await asyncio.sleep(0.5)
 
-                    if (
-                        loop.time() - last_response_time >= 5
-                    ):
+                    if loop.time() - last_response_time >= 5:
                         break
 
-                    if (
-                        loop.time() - request_start_time
-                        >= response_timeout
-                    ):
-                        print("WARNING: ACP response timed out.")
+                    if loop.time() - request_start_time >= response_timeout:
+                        print("WARNING: ACP response timed out.", flush=True)
                         break
 
             except asyncio.TimeoutError:
-                print("WARNING: No ACP response received.")
+                print("WARNING: No ACP response received.", flush=True)
 
         finally:
             try:
@@ -1091,17 +1094,20 @@ class WaveGeneric:
                     await self.disconnect()
 
         if not responses:
-            print("No ACP responses to save.")
+            print("No ACP responses to save.", flush=True)
             return []
 
-        output_file.parent.mkdir(parents=True, exist_ok=True)
+        store = self._history_store()
 
-        with output_file.open("a") as file:
-            for record in responses:
-                file.write(json.dumps(record) + "\n")
+        store.append_acp_responses(
+            responses,
+            output_file=output_file,
+        )
 
-        print("========== ACP SUMMARY ==========")
-        print(f"Responses: {len(responses)}")
-        print(f"Saved to: {output_file}")
+        print(
+            f"ACP: {len(responses)} response(s) saved "
+            f"to {store.backend.upper()}",
+            flush=True,
+        )
 
         return responses

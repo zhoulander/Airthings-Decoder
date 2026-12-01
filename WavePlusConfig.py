@@ -37,16 +37,12 @@ class WavePlusConfig:
     humidity_fair_to_poor: int
     humidity_fair_to_good: int
     humidity_poor_to_fair: int
-
     radon_low: int
     radon_high: int
-
     voc_low: int
     voc_high: int
-
     co2_low: int
     co2_high: int
-
     unknown_word: int
     response_trailer: bytes = b""
 
@@ -61,70 +57,57 @@ def decode_config(raw: bytes) -> WavePlusConfig:
         )
 
     if raw[:2] != CONFIG_READ:
-        raise ValueError(
-            f"Unexpected response: {raw[:2].hex(' ')}"
-        )
+        raise ValueError(f"Unexpected response: {raw[:2].hex(' ')}")
 
-    (
-        humidity_good_to_fair,
-        humidity_fair_to_poor,
-        humidity_fair_to_good,
-        humidity_poor_to_fair,
-        radon_low,
-        radon_high,
-        voc_low,
-        voc_high,
-        co2_low,
-        co2_high,
-        unknown_word,
-    ) = struct.unpack_from(CONFIG_FORMAT, raw, 2)
+    values = struct.unpack_from(CONFIG_FORMAT, raw, 2)
 
     return WavePlusConfig(
-        humidity_good_to_fair=humidity_good_to_fair,
-        humidity_fair_to_poor=humidity_fair_to_poor,
-        humidity_fair_to_good=humidity_fair_to_good,
-        humidity_poor_to_fair=humidity_poor_to_fair,
-        radon_low=radon_low,
-        radon_high=radon_high,
-        voc_low=voc_low,
-        voc_high=voc_high,
-        co2_low=co2_low,
-        co2_high=co2_high,
-        unknown_word=unknown_word,
+        humidity_good_to_fair=values[0],
+        humidity_fair_to_poor=values[1],
+        humidity_fair_to_good=values[2],
+        humidity_poor_to_fair=values[3],
+        radon_low=values[4],
+        radon_high=values[5],
+        voc_low=values[6],
+        voc_high=values[7],
+        co2_low=values[8],
+        co2_high=values[9],
+        unknown_word=values[10],
         response_trailer=raw[CONFIG_RESPONSE_SIZE:],
     )
+
 
 def config_to_dict(config: WavePlusConfig) -> dict:
     """Convert decoded configuration into dashboard-friendly data."""
 
-    return {
-        "humidity_good_to_fair": config.humidity_good_to_fair,
-        "humidity_fair_to_poor": config.humidity_fair_to_poor,
-        "humidity_fair_to_good": config.humidity_fair_to_good,
-        "humidity_poor_to_fair": config.humidity_poor_to_fair,
-        "radon_low": config.radon_low,
-        "radon_high": config.radon_high,
-        "voc_low": config.voc_low,
-        "voc_high": config.voc_high,
-        "co2_low": config.co2_low,
-        "co2_high": config.co2_high,
-    }
+    fields = (
+        "humidity_good_to_fair",
+        "humidity_fair_to_poor",
+        "humidity_fair_to_good",
+        "humidity_poor_to_fair",
+        "radon_low",
+        "radon_high",
+        "voc_low",
+        "voc_high",
+        "co2_low",
+        "co2_high",
+    )
+    return {field: getattr(config, field) for field in fields}
 
-def humidity_bands(config):
-    """
-    Convert the four humidity transition points into
-    human-readable humidity bands.
-    """
+
+def humidity_bands(config: WavePlusConfig) -> list:
+    """Convert humidity transition points into readable bands."""
 
     p_to_f = config.humidity_poor_to_fair
     f_to_g = config.humidity_fair_to_good
     g_to_f = config.humidity_good_to_fair
     f_to_p = config.humidity_fair_to_poor
 
+    thresholds = (p_to_f, f_to_g, g_to_f, f_to_p)
+
     if not (0 <= p_to_f <= f_to_g <= g_to_f <= f_to_p <= 100):
         raise ValueError(
-            "Humidity thresholds are not in ascending order: "
-            f"{p_to_f}, {f_to_g}, {g_to_f}, {f_to_p}"
+            f"Humidity thresholds are not in ascending order: {thresholds}"
         )
 
     return [
@@ -139,68 +122,62 @@ def humidity_bands(config):
 def print_config(config: WavePlusConfig):
     """Print all currently decoded fields."""
 
-    print("=" * 48)
+    separator = "=" * 48
+    divider = "-" * 48
+
+    print(separator)
     print("          AIRTHINGS WAVE PLUS CONFIG")
-    print("=" * 48)
+    print(separator)
 
     print("\nHUMIDITY AIR QUALITY BANDS")
-    print("-" * 48)
-
+    print(divider)
     for low, high, quality in humidity_bands(config):
         print(f"  {low:3d}% - {high:3d}%  : {quality}")
 
-    print("\nRADON THRESHOLDS")
-    print("-" * 48)
-    print(f"  Low threshold : {config.radon_low} Bq/m³")
-    print(f"  High threshold: {config.radon_high} Bq/m³")
-
-    print("\nVOC THRESHOLDS")
-    print("-" * 48)
-    print(f"  Low threshold : {config.voc_low} ppb")
-    print(f"  High threshold: {config.voc_high} ppb")
-
-    print("\nCO2 THRESHOLDS")
-    print("-" * 48)
-    print(f"  Low threshold : {config.co2_low} ppm")
-    print(f"  High threshold: {config.co2_high} ppm")
+    for name, low, high, unit in (
+        ("RADON", config.radon_low, config.radon_high, "Bq/m³"),
+        ("VOC", config.voc_low, config.voc_high, "ppb"),
+        ("CO2", config.co2_low, config.co2_high, "ppm"),
+    ):
+        print(f"\n{name} THRESHOLDS")
+        print(divider)
+        print(f"  Low threshold : {low} {unit}")
+        print(f"  High threshold: {high} {unit}")
 
     print("\nUNKNOWN FIELDS")
-    print("-" * 48)
+    print(divider)
     print(f"  Unknown word  : 0x{config.unknown_word:04X}")
-
     if config.response_trailer:
-        print(
-            "  Trailer       : "
-            + config.response_trailer.hex(" ").upper()
-        )
+        print(f"  Trailer       : {config.response_trailer.hex(' ').upper()}")
 
     print("\nTEMPERATURE")
-    print("-" * 48)
+    print(divider)
     print("  Low threshold : Not decoded")
     print("  High threshold: Not decoded")
 
     print("\nRAW CONFIGURATION")
-    print("-" * 48)
-    print(f"  Humidity bytes: "
-          f"{config.humidity_good_to_fair:02X} "
-          f"{config.humidity_fair_to_poor:02X} "
-          f"{config.humidity_fair_to_good:02X} "
-          f"{config.humidity_poor_to_fair:02X}")
+    print(divider)
+    print(
+        "  Humidity bytes: "
+        f"{config.humidity_good_to_fair:02X} "
+        f"{config.humidity_fair_to_poor:02X} "
+        f"{config.humidity_fair_to_good:02X} "
+        f"{config.humidity_poor_to_fair:02X}"
+    )
 
-    print("=" * 48)
+    print(separator)
 
 
 def encode_config_write(config: WavePlusConfig) -> bytes:
     """Encode a 66 01 configuration write."""
 
-    humidity_values = (
+    humidity = (
         config.humidity_good_to_fair,
         config.humidity_fair_to_poor,
         config.humidity_fair_to_good,
         config.humidity_poor_to_fair,
     )
-
-    threshold_values = (
+    thresholds = (
         config.radon_low,
         config.radon_high,
         config.voc_low,
@@ -210,21 +187,18 @@ def encode_config_write(config: WavePlusConfig) -> bytes:
         config.unknown_word,
     )
 
-    if any(not 0 <= value <= 100 for value in humidity_values):
+    if any(not 0 <= value <= 100 for value in humidity):
         raise ValueError("Humidity thresholds must be between 0 and 100")
 
-    if any(not 0 <= value <= 65535 for value in threshold_values):
+    if any(not 0 <= value <= 65535 for value in thresholds):
         raise ValueError("16-bit thresholds must be between 0 and 65535")
 
-    return CONFIG_WRITE + struct.pack(
-        CONFIG_FORMAT,
-        *humidity_values,
-        *threshold_values,
-    )
+    return CONFIG_WRITE + struct.pack(CONFIG_FORMAT, *humidity, *thresholds)
 
 
-def update_config(config: WavePlusConfig, **changes):
+def update_config(config: WavePlusConfig, **changes) -> WavePlusConfig:
     """Create a modified copy without changing the original."""
+
     valid = set(config.__dataclass_fields__)
     invalid = set(changes) - valid
 
@@ -234,16 +208,10 @@ def update_config(config: WavePlusConfig, **changes):
     return replace(config, **changes)
 
 
-# ------------------------------------------------------------
-# Example
-# ------------------------------------------------------------
-
 if __name__ == "__main__":
-
     captured_response = bytes.fromhex(
         "66003c461e196e001301fa00d007bc024c044320ffffffff"
     )
-
     config = decode_config(captured_response)
 
     print_config(config)
