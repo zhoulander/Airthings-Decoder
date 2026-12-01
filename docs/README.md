@@ -1,12 +1,12 @@
-# Airthings Decoder Documentation
+# Airthings Decoder
 
-This directory documents the Airthings Decoder project: a local data collection and monitoring system for supported Airthings Wave devices.
+Airthings Decoder is a local data collection and monitoring system for supported Airthings Wave devices.
 
 The decoder communicates directly with Airthings devices over Bluetooth Low Energy (BLE), decodes live measurements and historical data, and stores collected data locally. It provides an independent alternative to relying on the Airthings cloud service.
 
 The project includes a local API and web dashboard for accessing device data, managing collection, and viewing historical measurements.
 
-## Supported devices
+## Supported Devices
 
 The decoder currently supports the following devices:
 
@@ -17,7 +17,7 @@ The decoder currently supports the following devices:
 
 Both devices use shared BLE transport and generic history collection functionality through `WaveGeneric.py`. Their packet layouts, characteristics, and device-specific protocol behavior are implemented separately.
 
-## How to run Airthings Decoder
+## How to Run Airthings Decoder
 
 ### Requirements
 
@@ -26,9 +26,9 @@ Both devices use shared BLE transport and generic history collection functionali
 - Bluetooth Low Energy (BLE) adapter
 - A computer within Bluetooth range of the Airthings Wave devices
 
-The decoder has been tested on macOS with Apple Silicon. Other platforms may work but have not necessarily been verified.
+The decoder has been tested on Apple Silicon with macOS and on a Raspberry Pi running Linux. Other platforms may work but have not necessarily been verified.
 
-### 1. Install Python dependencies
+### 1. Install Python Dependencies
 
 Clone the repository and navigate into the project directory.
 
@@ -40,7 +40,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. Discover devices
+### 2. Discover Devices
 
 Run `FindWave.py` to scan for nearby Airthings Wave devices and register discovered devices in `devices.json`.
 
@@ -50,7 +50,7 @@ python FindWave.py
 
 This is normally a one-time setup step. Run it again whenever you want to discover and register additional devices.
 
-### 3. Start the local API
+### 3. Start the Local API
 
 From the project root, start the API service:
 
@@ -63,7 +63,7 @@ The API runs on port `8000` and provides read-only access to locally stored devi
 
 Leave this process running.
 
-### 4. Start the dashboard
+### 4. Start the Dashboard
 
 Open a second terminal, navigate to the dashboard directory, and start the Node.js server:
 
@@ -74,12 +74,13 @@ node server.js
 
 The dashboard server automatically creates `server_config.json` with default settings if it does not already exist.
 
-Open the dashboard in a browser using the configured port.  
-http://localhost:3000/index.html
+Open the dashboard in a browser:
+
+[http://localhost:3000/index.html](http://localhost:3000/index.html)
 
 Leave this process running alongside the API service.
 
-### Normal operation
+### Normal Operation
 
 Once both services are running, the dashboard provides the primary interface for operating the decoder.
 
@@ -88,11 +89,13 @@ Once both services are running, the dashboard provides the primary interface for
 - **Device management:** Manage registered devices through the dashboard.
 - **Historical data:** View stored sensor measurements and ACP responses through the dashboard.
 
-The dashboard server launches `QueryWave.py` when collection is requested or scheduled. It manages the collection jobs, so `QueryWave.py` does not normally need to be run manually.
+The dashboard server launches `QueryWave.py` when collection is requested or scheduled. It manages collection jobs, so `QueryWave.py` does not normally need to be run manually.
+
+Normal collection uses stored history checkpoints to retrieve data accumulated since the previous collection. Full-history collection is also supported.
 
 `AirthingsAPI.py` does not communicate with devices or collect measurements. It provides access to data already collected and stored locally by the decoder.
 
-### Component responsibilities
+### Component Responsibilities
 
 | Component | Operation | Responsibility |
 |---|---|---|
@@ -100,10 +103,42 @@ The dashboard server launches `QueryWave.py` when collection is requested or sch
 | `AirthingsAPI.py` | Run as a service | Provides read-only access to stored data |
 | `dashboard/server.js` | Run as a service | Hosts the dashboard and manages collection jobs and scheduling |
 | `QueryWave.py` | Launched by `server.js` | Communicates with devices over BLE and collects data |
+| `WaveGeneric.py` | Used by device models | Shared BLE transport and generic collection operations |
+| `WaveMini.py` / `WavePlus.py` | Used by `QueryWave.py` | Device-specific protocol handling and decoding |
+| `HistoryStore.py` | Used by collector and API | Persistent history and ACP storage |
 
 Both `AirthingsAPI.py` and `dashboard/server.js` must remain running for the complete dashboard experience.
 
-## Home Assistant integration
+## Data Storage
+
+Airthings Decoder uses `HistoryStore.py` to manage persistent sensor history and ACP responses.
+
+The active storage backend is SQLite:
+
+```text
+history/
+└── history.db
+```
+
+The storage backend and database path are configured in `devices.json`:
+
+```json
+{
+    "storage_backend": "sqlite",
+    "database_path": "history/history.db",
+    "devices": []
+}
+```
+
+JSON storage remains supported for compatibility with existing data and migration workflows.
+
+The storage layer handles model-specific history identities and deduplication so that repeated collection does not create duplicate measurements.
+
+The `migrate_history.py` utility supports importing existing JSON history and ACP data into the SQLite database and verifying migrated data.
+
+See [Development](development.md) and [History Format](history-format.md) for additional details.
+
+## Home Assistant Integration
 
 [Airthings Local](https://github.com/zhoulander/airthings-local) is a separate Home Assistant custom integration that consumes data from the decoder's local API.
 
@@ -111,22 +146,25 @@ This separates physical device communication from Home Assistant's normal data-u
 
 The decoder's collection schedule can therefore be configured independently of Home Assistant's polling interval.
 
-### Historical data retrieval
+### Historical Data Retrieval
 
 A key feature of Airthings Decoder is its ability to retrieve historical measurements stored internally by supported Airthings Wave devices.
 
-The decoder communicates with devices through scheduled, periodic BLE sessions, retrieving measurements and historical records in batches. Rather than waking a device for every five-minute Home Assistant update, the decoder can collect data less frequently and retrieve measurements accumulated since its previous collection.
+The decoder communicates with devices through scheduled, periodic BLE sessions, retrieving measurements and historical records in batches.
+
+Rather than waking a device for every five-minute Home Assistant update, the decoder can collect data less frequently and retrieve measurements accumulated since its previous collection.
 
 The historical collection system is designed to:
 
 - Retrieve historical measurements directly from the device over BLE.
 - Decode device-specific historical data packets.
 - Preserve original measurement timestamps.
+- Track collection progress using stored checkpoints.
 - Handle overlapping retrieval windows and avoid duplicate records.
 - Store collected history locally so it remains available between BLE sessions.
 - Expose historical measurements through the local API for use by Home Assistant.
 
-### Entity history and long-term statistics
+### Entity History and Long-Term Statistics
 
 Home Assistant maintains two distinct forms of historical data:
 
@@ -135,7 +173,7 @@ Home Assistant maintains two distinct forms of historical data:
 
 Keeping these separate allows the integration to represent both original measurements and longer-term statistical summaries.
 
-### Separation of responsibilities
+### Separation of Responsibilities
 
 The projects have distinct responsibilities:
 
@@ -162,25 +200,28 @@ The following documents describe the implementation, architecture, and protocol 
 
 ## Tested Hardware and Environment
 
-Airthings Decoder has been developed and tested in the following environment:
+Airthings Decoder has been developed and tested in the following environments:
 
 | Component | Tested configuration |
 |---|---|
-| Computer | Apple MacBook with M1 processor |
-| Operating system | macOS Sequoia 15.5 |
+| Development computer | Apple MacBook with M1 processor |
+| Development operating system | macOS Sequoia 15.5 |
+| Development Python | 3.11 |
+| Linux host | Raspberry Pi |
+| Linux operating system | Debian 13 (Trixie), aarch64 |
+| Linux Python | 3.13.5 |
 | Bluetooth | Built-in Bluetooth LE |
-| Python | 3.11.0 |
 | Devices | Airthings Wave Mini and Wave Plus |
 
-### Hardware compatibility
+### Hardware Compatibility
 
 The decoder communicates with Airthings devices over Bluetooth Low Energy (BLE). Compatibility may depend on the host's Bluetooth adapter, chipset, operating system, drivers, and BLE support.
 
-The project has currently been tested on Apple Silicon using macOS. Linux systems, Raspberry Pi devices, and external Bluetooth adapters have not necessarily been tested.
+The project has been tested on Apple Silicon using macOS and on a Raspberry Pi running Debian Linux.
 
-Other platforms may work, but should be considered unverified until tested.
+Other platforms and external Bluetooth adapters may work, but should be considered unverified until tested.
 
-## Protocol documentation
+## Protocol Documentation
 
 The protocol documentation describes the observed BLE behavior and decoded data structures for each supported device.
 
@@ -193,28 +234,28 @@ The documentation distinguishes between different levels of certainty:
 
 These labels are intended to make the distinction between verified behavior and ongoing reverse-engineering work clear.
 
-## Project scope
+## Project Scope
 
 This documentation describes the current implementation and research findings of Airthings Decoder. It is not an official Airthings protocol specification.
 
 Where protocol behavior is uncertain, the documentation aims to preserve that uncertainty rather than assign unsupported meanings to packet fields. Raw packet data and the corresponding implementation should be treated as the primary references when investigating device behavior.
 
-## Related projects
+## Related Projects
 
-- [Airthings Local](https://github.com/trooperthorn/ha_int_airthings) — Home Assistant custom integration that consumes data from Airthings Decoder's local API.
+- [Airthings Local](https://github.com/zhoulander/airthings-local) — Home Assistant custom integration that consumes data from Airthings Decoder's local API.
 
-## References and acknowledgements
+## References and Acknowledgements
 
 This project builds on earlier community research, independent implementations, and resources published by Airthings.
 
-### Earlier work and community projects
+### Earlier Work and Community Projects
 
 - [atw-mqtt](https://github.com/zhoulander/atw-mqtt/tree/master) — My original Airthings MQTT decoder implementation from 2020.
 - [Airthings Wave+ Defacto API With History](https://sifter.org/simon/journal/20191210.1.html) — Simon Funk's research into the Wave Plus protocol and historical data.
 - [airthingswave-mqtt](https://github.com/hpeyerl/airthingswave-mqtt) — Community implementation by hpeyerl.
 - [waveplus-reader](https://github.com/stenjo/waveplus-reader) — Community Wave Plus implementation by stenjo.
 
-### Airthings resources and implementations
+### Airthings Resources and Implementations
 
 - [Airthings Raspberry Pi resources](https://www.airthings.com/resources/raspberry-pi)
 - [Airthings airthings-ble](https://github.com/Airthings/airthings-ble)
