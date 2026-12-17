@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from bleak import BleakClient, BleakScanner
+from bleak.exc import BleakDeviceNotFoundError
 
 from HistoryStore import HistoryStore
 
@@ -31,7 +32,7 @@ class WaveGeneric:
         },
         "b42e2a68-ade7-11e4-89d3-123b93f75cba": {
             "model_id": 2930,
-            "model": "Airthings Wave+",
+            "model": "Airthings Wave Plus",
         },
     }
 
@@ -81,6 +82,10 @@ class WaveGeneric:
         self.client = None
         self.periph = None
         self.curr_val_char = None
+        
+        self.latest_history_index = None
+        self.available_history_packets = None
+
 
     def _debug(self, *args, **kwargs):
         """Print diagnostic output only when verbose mode is enabled."""
@@ -247,7 +252,7 @@ class WaveGeneric:
             f"Could not find Airthings device with serial {self.SN}"
         )
 
-    async def connect(self, *, verify_identity=True):
+    async def connect(self, *, verify_identity=False):
         """Connect; optionally verify serial/model/sensor characteristics.
 
         ``verify_identity=False`` is intended for controlled tests where the
@@ -259,8 +264,10 @@ class WaveGeneric:
             return
 
         if self.MacAddr is None:
-            await self.discover()
-
+            raise RuntimeError(
+                f"No BLE address configured for device {self.SN}"
+            )
+        
         client = BleakClient(
             self.MacAddr,
             timeout=self.CONNECTION_TIMEOUT,
@@ -587,6 +594,18 @@ class WaveGeneric:
         """Base implementation accepts all history packets."""
         return True
 
+    async def prepare_history_request(
+        self,
+        client,
+        response_queue,
+    ):
+        """Optional device-specific preparation before history collection."""
+        pass
+
+    def get_history_request_count(self, requested_blocks):
+        """Allow a device to adjust the requested history packet count."""
+        return requested_blocks
+    
     def build_history_request(self, requested_blocks):
         """Build the model-specific history request payload."""
         raise NotImplementedError(
@@ -716,6 +735,7 @@ class WaveGeneric:
 
         return result
 
+
     async def collect_history(
         self, requested_blocks, timeout=None, response: bool = True
     ):
@@ -742,17 +762,9 @@ class WaveGeneric:
                 "History characteristic UUIDs are not configured."
             )
 
-        request = self.build_history_request(requested_blocks)
-
-        if not isinstance(request, bytes):
-            raise TypeError("build_history_request() must return bytes")
-
         connected_here = (
             self.client is None or not self.client.is_connected
         )
-
-        if connected_here:
-            await self.connect()
 
         packets = []
         seen_packets = {}
@@ -846,11 +858,10 @@ class WaveGeneric:
             seen_packets[identity] = raw
             packets.append(raw)
 
-            # Keep per-block progress visible to the collector.
             self.report_history_packet(
                 raw,
                 len(packets),
-                requested_blocks,
+                expected_notification_count,
             )
 
             if len(packets) >= expected_notification_count:
@@ -860,6 +871,9 @@ class WaveGeneric:
         history_notify_started = False
 
         try:
+            if connected_here:
+                await self.connect()
+
             client = self.client
 
             if client.services.get_characteristic(
@@ -878,77 +892,130 @@ class WaveGeneric:
             )
             command_notify_started = True
 
-            # Validate/synchronize the Mini clock before history operations.
             validate_time = getattr(self, "validate_device_time", None)
 
             if validate_time is not None:
                 await validate_time(client, acp_response_queue)
 
-            # Wave Mini performs its compatible preparation here.
-            prepare_history = getattr(
-                self,
-                "prepare_history_request",
-                None,
+            # Device-specific preparation, followed by generic count adjustment.
+            await self.prepare_history_request(
+                client,
+                acp_response_queue,
             )
 
-            if prepare_history is not None:
-                await prepare_history(
-                    client,
-                    acp_response_queue,
+            requested_blocks = self.get_history_request_count(
+                requested_blocks
+            )
+
+            if (
+                not isinstance(requested_blocks, int)
+                or not 0 <= requested_blocks <= 65536
+            ):
+                raise ValueError(
+                    "Device returned an invalid history request count."
                 )
 
-            await client.start_notify(
-                self.HISTORY_DATA_CHARACTERISTIC_UUID,
-                history_handler,
-            )
-            history_notify_started = True
+            expected_notification_count = requested_blocks
 
-            print(
-                f"Requesting {requested_blocks} history blocks...",
-                flush=True,
-            )
+            if requested_blocks == 0:
+                print("No history packets available.", flush=True)
+                history_complete.set()
 
-            await client.write_gatt_char(
-                self.ACP_CHARACTERISTIC_UUID,
-                request,
-                response=False,
-            )
+            else:
+                # Build the request only after the device has adjusted the count.
+                request = self.build_history_request(requested_blocks)
 
-            if timeout is None:
-                timeout = max(60, min(2400, requested_blocks * 0.3))
+                if not isinstance(request, bytes):
+                    raise TypeError(
+                        "build_history_request() must return bytes"
+                    )
 
-            try:
-                await asyncio.wait_for(
-                    history_complete.wait(),
-                    timeout=timeout,
+                await client.start_notify(
+                    self.HISTORY_DATA_CHARACTERISTIC_UUID,
+                    history_handler,
                 )
+                history_notify_started = True
 
-            except asyncio.TimeoutError:
-                timed_out = True
                 print(
-                    "History collection timed out. "
-                    "Returning blocks received so far.",
+                    f"Requesting {requested_blocks} history blocks...",
                     flush=True,
                 )
 
+                await client.write_gatt_char(
+                    self.ACP_CHARACTERISTIC_UUID,
+                    request,
+                    response=False,
+                )
+
+                if timeout is None:
+                    timeout = max(
+                        60,
+                        min(2400, requested_blocks * 0.3),
+                    )
+
+                try:
+                    await asyncio.wait_for(
+                        history_complete.wait(),
+                        timeout=timeout,
+                    )
+
+                except asyncio.TimeoutError:
+                    timed_out = True
+                    print(
+                        "History collection timed out. "
+                        "Returning blocks received so far.",
+                        flush=True,
+                    )
+
         finally:
-            try:
-                if self.client is not None and self.client.is_connected:
+            async def cleanup():
+                client = self.client
+
+                if client is not None and client.is_connected:
                     if history_notify_started:
-                        await self.client.stop_notify(
-                            self.HISTORY_DATA_CHARACTERISTIC_UUID
-                        )
+                        try:
+                            await client.stop_notify(
+                                self.HISTORY_DATA_CHARACTERISTIC_UUID
+                            )
+                        except Exception as exc:
+                            print(
+                                f"History notification cleanup failed: {exc}",
+                                flush=True,
+                            )
 
                     if command_notify_started:
-                        await self.client.stop_notify(
-                            self.ACP_CHARACTERISTIC_UUID
-                        )
-            finally:
+                        try:
+                            await client.stop_notify(
+                                self.ACP_CHARACTERISTIC_UUID
+                            )
+                        except Exception as exc:
+                            print(
+                                f"ACP notification cleanup failed: {exc}",
+                                flush=True,
+                            )
+
                 if connected_here:
-                    await self.disconnect()
+                    try:
+                        await self.disconnect()
+                    except Exception as exc:
+                        print(
+                            f"BLE disconnect cleanup failed: {exc}",
+                            flush=True,
+                        )
+
+            cleanup_task = asyncio.create_task(cleanup())
+
+            try:
+                await asyncio.shield(cleanup_task)
+            except asyncio.CancelledError:
+                try:
+                    await cleanup_task
+                finally:
+                    raise
 
         return {
             "requested_blocks": requested_blocks,
+            "available_history_packets": self.available_history_packets,
             "received_blocks": len(packets),
             "notification_count": notification_count,
             "duplicate_count": duplicate_count,
@@ -968,6 +1035,7 @@ class WaveGeneric:
             "packets": packets,
             "command_responses": command_responses,
         }
+
 
     def decode_acp_response(self, raw):
         """Preserve raw ACP responses unless a model overrides this."""

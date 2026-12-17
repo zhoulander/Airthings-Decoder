@@ -413,6 +413,102 @@ function record_timestamp(record) {
   );
 }
 
+
+function history_resolution(hours) {
+  if (hours <= 24) return "raw";
+  if (hours <= 24 * 7) return "hour";
+  if (hours <= 24 * 30) return "4hour";
+  return "day";
+}
+
+function aggregate_history(history, resolution) {
+  if (resolution === "raw") return history;
+
+  const bucketMs = {
+    hour: 60 * 60 * 1000,
+    "4hour": 4 * 60 * 60 * 1000,
+    day: 24 * 60 * 60 * 1000,
+  }[resolution];
+
+  if (!bucketMs) return history;
+
+  const buckets = new Map();
+
+  // Daily buckets use local calendar days to match the existing
+  // dashboard's daily heatmap. Hourly buckets use UTC.
+  for (const record of history) {
+    const timestamp = record_timestamp(record);
+    if (!Number.isFinite(timestamp)) continue;
+
+    const date = new Date(timestamp * 1000);
+    let bucketStart;
+
+    if (resolution === "day") {
+      date.setHours(0, 0, 0, 0);
+      bucketStart = Math.floor(date.getTime() / 1000);
+    } else if (resolution === "hour") {
+      date.setMinutes(0, 0, 0);
+      bucketStart = Math.floor(date.getTime() / 1000);
+    } else {
+      bucketStart =
+        Math.floor((timestamp * 1000) / bucketMs) *
+        (bucketMs / 1000);
+    }
+    if (!buckets.has(bucketStart)) {
+      buckets.set(bucketStart, {
+        timestamp: bucketStart,
+        _metrics: {},
+      });
+    }
+
+    const bucket = buckets.get(bucketStart);
+
+    for (const [key, rawValue] of Object.entries(record)) {
+      if (
+        key === "timestamp" ||
+        key === "timestamp_utc" ||
+        key === "time" ||
+        key === "time_utc" ||
+        key === "serial" ||
+        key === "serial_number" ||
+        key === "device"
+      ) continue;
+
+      const value = Number(rawValue);
+      if (rawValue === null || rawValue === undefined ||
+          rawValue === "" || !Number.isFinite(value)) continue;
+
+      const metric = bucket._metrics[key] ??= {
+        sum: 0,
+        min: Infinity,
+        max: -Infinity,
+        count: 0,
+      };
+
+      metric.sum += value;
+      metric.min = Math.min(metric.min, value);
+      metric.max = Math.max(metric.max, value);
+      metric.count++;
+    }
+  }
+
+  return [...buckets.values()]
+    .sort((a, b) => a.timestamp - b.timestamp)
+    .map(bucket => {
+      const result = { timestamp: bucket.timestamp };
+
+      for (const [key, metric] of Object.entries(bucket._metrics)) {
+        result[key] = metric.sum / metric.count;
+        result[`${key}_min`] = metric.min;
+        result[`${key}_max`] = metric.max;
+        result[`${key}_count`] = metric.count;
+      }
+
+      return result;
+    });
+}
+
+
 async function load_device_history(device) {
   const serial = encodeURIComponent(String(device.serial));
 
@@ -814,10 +910,16 @@ function metric_value(record, metric) {
     : null;
 }
 
+
 async function get_comparison(serials, metric, hours) {
   const cutoff = hours > 0
     ? Date.now() / 1000 - hours * 3600
     : 0;
+
+  // "All history" uses daily aggregation.
+  const resolution = hours > 0
+    ? history_resolution(hours)
+    : "day";
 
   const devices = read_devices().filter(device =>
     serials.includes(String(device.serial))
@@ -834,29 +936,53 @@ async function get_comparison(serials, metric, hours) {
 
     const records = await api_get_all(endpoint);
 
-    const points = records
-      .map(record => ({
-        timestamp: record_timestamp(record),
-        y: metric_value(record, metric)
-      }))
-      .filter(point =>
-        point.timestamp !== null &&
-        point.timestamp >= cutoff &&
-        point.y !== null
-      )
-      .map(point => ({
-        x: point.timestamp * 1000,
-        y: point.y
-      }));
+    // Apply the range cutoff before aggregation.
+    const filteredRecords = records.filter(record => {
+      const timestamp = record_timestamp(record);
+      return timestamp !== null && timestamp >= cutoff;
+    });
+
+    const aggregated = aggregate_history(
+      filteredRecords,
+      resolution
+    );
+
+    const metricKey = metric === "voc" ? "voc_ppb" : metric;
+
+    const points = aggregated
+      .map(record => {
+        const y = metric_value(record, metric);
+
+        if (y === null || y === undefined || !Number.isFinite(Number(y))) {
+          return null;
+        }
+
+        const point = {
+          x: record_timestamp(record) * 1000,
+          y: Number(y)
+        };
+
+        // Include aggregate statistics when available.
+        if (resolution !== "raw") {
+          point.min = record[`${metricKey}_min`];
+          point.max = record[`${metricKey}_max`];
+          point.count = record[`${metricKey}_count`];
+        }
+
+        return point;
+      })
+      .filter(Boolean);
 
     return {
       serial: device.serial,
       name: device.name || device.model,
       model: device.model,
+      resolution,
       points
     };
   }));
 }
+
 
 async function handle_api(req, res, url) {
   const pathname = url.pathname;
@@ -1161,6 +1287,22 @@ if (req.method === "GET" && url.pathname === "/api/data") {
       api_get(latest_endpoint)
     ]);
 
+    const startMs = start ? Date.parse(start) : NaN;
+    const endMs = end ? Date.parse(end) : NaN;
+
+    const requestedResolution = url.searchParams.get("resolution");
+
+    const resolution = ["raw", "hour", "4hour", "day"].includes(requestedResolution)
+      ? requestedResolution
+      : history_resolution(
+          Number.isFinite(startMs) && Number.isFinite(endMs)
+            ? (endMs - startMs) / 3600000
+            : Number.isFinite(startMs)
+              ? (Date.now() - startMs) / 3600000
+              : 24 * 365
+        );
+    const aggregatedHistory = aggregate_history(history, resolution);
+
     return send_json(res, 200, {
       device: {
         ...device_data,
@@ -1169,7 +1311,8 @@ if (req.method === "GET" && url.pathname === "/api/data") {
           device_data.last_reading_timestamp ??
           null
       },
-      history,
+      history: aggregatedHistory,
+      resolution,
       acp
     });
   }

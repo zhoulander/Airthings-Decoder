@@ -32,6 +32,8 @@ class WavePlus(WaveGeneric):
     METADATA_RETRIES = 1
     METADATA_RETRY_DELAY = 2
 
+    MAX_REQUEST_HOURS = 80 * 24 - 1  # 1,919 hours = 1,920 hourly blocks
+
     # Configuration commands
     CONFIG_READ_COMMAND = bytes.fromhex("66 00")
     CONFIG_RESPONSE_TIMEOUT = 5
@@ -61,7 +63,7 @@ class WavePlus(WaveGeneric):
 
             return {
                 "humidity_pct": humidity / 2.0,
-                "illuminance_raw": ambient_light,
+                "illuminance_lux": ambient_light,
                 "waves": waves,
                 "radon_st": self.conv2radon(radon),
                 "radon_lt": self.conv2radon(radon_lt),
@@ -135,7 +137,7 @@ class WavePlus(WaveGeneric):
             "time_elapsed": elapsed,
             "cycle_start": cycle_start,
             "cycle_start_utc": datetime.fromtimestamp(cycle_start, timezone.utc).isoformat(),
-            "illuminance_raw": values[2],
+            "illuminance_lux": values[2],
             "airthingschip": {
                 "msp": self.decode_msp_version(device_type, msp_raw),
             },
@@ -262,7 +264,7 @@ class WavePlus(WaveGeneric):
             "time_elapsed": time_elapsed,
             "cycle_start": cycle_start,
             "cycle_start_utc": datetime.fromtimestamp(cycle_start, timezone.utc).isoformat(),
-            "illuminance_raw": values[2],
+            "illuminance_lux": values[2],
             "raw_hex": raw.hex(" "),
         }
 
@@ -600,7 +602,7 @@ class WavePlus(WaveGeneric):
                 "pressure_hpa": round(pressures[index] / 50, 2),
                 "co2_ppm": co2_values[index],
                 "voc_ppb": extras["voc_ppb"],
-                "illuminance_raw": ambient_lights[index],
+                "illuminance_lux": ambient_lights[index],
                 "radon_st": radon_st,
                 "radon_lt": radon_lt,
                 "x3": round(extras["x3"] / 256, 4),
@@ -699,8 +701,13 @@ class WavePlus(WaveGeneric):
         if available_blocks <= 0:
             raise RuntimeError("Wave Plus reported no available history.")
 
-        requested_blocks = available_blocks if full else min(available_blocks, hours + 1)
-        requested_hours = requested_blocks - 1
+        requested_hours = (
+            min(available_blocks - 1, self.MAX_REQUEST_HOURS)
+            if full
+            else min(hours, available_blocks - 1, self.MAX_REQUEST_HOURS)
+        )
+
+        requested_blocks = requested_hours + 1
         self._history_request_hours = requested_hours
 
         print(

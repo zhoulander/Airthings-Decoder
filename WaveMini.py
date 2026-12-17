@@ -231,8 +231,49 @@ class WaveMini(WaveGeneric):
 
     # Device clock
 
+    async def _wait_for_acp_response(
+        self,
+        response_queue,
+        expected_prefix,
+        timeout=5,
+    ):
+        """Wait for a matching ACP response, logging unrelated responses."""
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+
+        while True:
+            remaining = deadline - loop.time()
+
+            if remaining <= 0:
+                raise asyncio.TimeoutError(
+                    f"Timed out waiting for ACP response "
+                    f"{expected_prefix.hex(' ')}"
+                )
+
+            raw = await asyncio.wait_for(
+                response_queue.get(),
+                timeout=remaining,
+            )
+
+            raw = bytes(raw)
+
+            if raw.startswith(expected_prefix):
+                return raw
+
+            self._debug(
+                "Ignoring unrelated ACP response while waiting for "
+                f"{expected_prefix.hex(' ')}: {raw.hex(' ')}"
+            )
+    def is_valid_device_timestamp(self, timestamp, now=None):
+        """Check whether a Mini timestamp is within an acceptable range."""
+        if now is None:
+            now = int(datetime.now(timezone.utc).timestamp())
+
+        return now - 300 <= timestamp <= now + 300
+
     async def validate_device_time(self, client, response_queue):
-        """Check the Mini clock and set it if it is invalid."""
+        """Check the Mini clock using the Android-compatible read sequence."""
 
         async def send_and_wait(command, expected_prefix, timeout=5):
             await client.write_gatt_char(
@@ -241,31 +282,33 @@ class WaveMini(WaveGeneric):
                 response=False,
             )
 
-            while True:
-                raw = await asyncio.wait_for(
-                    response_queue.get(),
-                    timeout=timeout,
+            return await self._wait_for_acp_response(
+                response_queue,
+                expected_prefix,
+                timeout,
+            )
+
+        # Android performs three clock reads, waiting for each response.
+        response = None
+
+        for index in range(3):
+            response = await send_and_wait(
+                bytes.fromhex("6d"),
+                bytes.fromhex("6d 00"),
+            )
+
+            if len(response) != 34:
+                raise RuntimeError(
+                    f"Unexpected Mini clock response length: {len(response)}"
                 )
 
-                if raw.startswith(expected_prefix):
-                    return raw
-
-        # Read current device clock.
-        response = await send_and_wait(
-            bytes.fromhex("6d"),
-            bytes.fromhex("6d 00"),
-        )
-
-        if len(response) != 34:
-            raise RuntimeError(
-                f"Unexpected Mini clock response length: {len(response)}"
-            )
+            if index < 2:
+                await asyncio.sleep(0.3)
 
         device_timestamp = struct.unpack_from("<I", response, 30)[0]
         now = int(datetime.now(timezone.utc).timestamp())
 
-        # Accept plausible Unix timestamps; otherwise synchronize.
-        if 1577836800 <= device_timestamp <= now + 86400:
+        if self.is_valid_device_timestamp(device_timestamp, now):
             print(
                 "Wave Mini clock is valid: "
                 f"{datetime.fromtimestamp(device_timestamp, timezone.utc).isoformat()}",
@@ -279,25 +322,24 @@ class WaveMini(WaveGeneric):
             flush=True,
         )
 
-        set_command = struct.pack("<BI", 0x6F, now)
+        result = await self.send_time(now)
 
-        acknowledgement = await send_and_wait(
-            set_command,
-            bytes.fromhex("6f 00"),
-        )
-
-        if acknowledgement != bytes.fromhex("6f 00"):
+        if not result["success"]:
             raise RuntimeError("Wave Mini did not acknowledge clock setting")
 
-        # Read again and verify.
         response = await send_and_wait(
             bytes.fromhex("6d"),
             bytes.fromhex("6d 00"),
         )
 
+        if len(response) != 34:
+            raise RuntimeError(
+                f"Unexpected Mini clock verification length: {len(response)}"
+            )
+
         verified_timestamp = struct.unpack_from("<I", response, 30)[0]
 
-        if verified_timestamp != now:
+        if not self.is_valid_device_timestamp(verified_timestamp, now):
             raise RuntimeError(
                 "Wave Mini clock verification failed: "
                 f"sent {now}, received {verified_timestamp}"
@@ -306,12 +348,15 @@ class WaveMini(WaveGeneric):
         print("Wave Mini clock successfully synchronized.", flush=True)
         return True
 
-    async def send_time(self):
-        """Set the Wave Mini clock using the current Unix timestamp."""
+    async def send_time(self, timestamp=None):
+        """Set the Wave Mini clock using a Unix timestamp."""
 
-        now = int(datetime.now(timezone.utc).timestamp())
+        now = (
+            timestamp
+            if timestamp is not None
+            else int(datetime.now(timezone.utc).timestamp())
+        )
 
-        # Mini uses 0x6F followed by a 32-bit little-endian Unix timestamp.
         command = struct.pack("<BI", 0x6F, now)
 
         raw = await self._execute_acp_command(
@@ -341,14 +386,42 @@ class WaveMini(WaveGeneric):
             "raw_hex": raw.hex(" "),
         }
 
-    async def prepare_history(self):
-        await self.client.write_gatt_char(
-            self.ACP_UUID,
-            bytes.fromhex("03 00"),
+    async def prepare_history_request(self, client, response_queue=None):
+        """Query the Mini for its latest available history index."""
+
+        if response_queue is None:
+            raise RuntimeError("ACP response queue is required.")
+
+        command = bytes.fromhex("03 00")
+
+        await client.write_gatt_char(
+            self.ACP_CHARACTERISTIC_UUID,
+            command,
             response=False,
         )
-        await asyncio.sleep(0.3)
 
+        response = await self._wait_for_acp_response(
+            response_queue,
+            command,
+            timeout=10,
+        )
+
+        if len(response) < 6:
+            raise RuntimeError(
+                f"Invalid Mini 03 00 response: {response.hex(' ')}"
+            )
+
+        latest_index = int.from_bytes(response[4:6], "little")
+
+        self.latest_history_index = latest_index
+        self.available_history_packets = latest_index + 1
+
+        self._debug(
+            "Mini history availability:",
+            f"latest index={latest_index}",
+            f"available packets={latest_index + 1}",
+        )
+        
     # History request and response
 
     def report_history_packet(self, packet, received, requested):
@@ -369,8 +442,23 @@ class WaveMini(WaveGeneric):
             flush=True,
         )
 
+    def get_history_request_count(self, requested_blocks):
+        """Limit the request to the available Mini history packets."""
+
+        if self.available_history_packets is None:
+            raise RuntimeError(
+                "Mini history availability has not been queried."
+            )
+
+        return min(requested_blocks, self.available_history_packets)
+
     def build_history_request(self, requested_blocks):
-        """Build the Wave Mini history request."""
+        """Request the specified number of Mini history packets."""
+
+        if self.latest_history_index is None:
+            raise RuntimeError(
+                "Latest history index has not been initialized."
+            )
 
         return struct.pack(
             "<BHH",
@@ -666,7 +754,7 @@ class WaveMini(WaveGeneric):
             "mode": self.MODE,
             "requested_hours": hours,
             "protocol_hours_field": self.HOURS,
-            "requested_blocks_per_poll": requested_packets,
+            "requested_blocks_per_poll": transfer["requested_blocks"],
             "last_poll_received_blocks": len(blocks),
             "command_responses": command_responses,
         }
@@ -682,8 +770,14 @@ class WaveMini(WaveGeneric):
         retrieval = result["retrieval"]
 
         print("\n========== MINI HISTORY SUMMARY ==========")
-        print(f"Requested: {hours} hours ({requested_packets} packets)")
-        print(f"Received: {transfer['received_blocks']}/{requested_packets} blocks")
+        actual_requested = transfer["requested_blocks"]
+
+        print(f"Requested: {actual_requested} packets")
+        print(f"Available: {self.available_history_packets} packets")
+
+        print(
+            f"Received: {transfer['received_blocks']}/{actual_requested} blocks"
+        )
         print(f"Added: {retrieval.get('blocks_added', 0)} blocks, "
               f"{retrieval.get('records_added', 0)} readings")
         print(f"Unchanged: {retrieval.get('records_unchanged', 0)} readings")

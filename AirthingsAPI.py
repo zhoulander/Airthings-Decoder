@@ -4,17 +4,54 @@
 
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 
+from HistoryStore import HistoryStore
+
+API_TITLE = "Airthings API"
+API_DESCRIPTION = "Read-only API for stored Airthings Wave data"
+API_VERSION = "1.5.0"
 
 PROJECT_DIR = Path(__file__).resolve().parent
 DEVICES_FILE = PROJECT_DIR / "devices.json"
 HISTORY_DIR = PROJECT_DIR / "history"
 
+
+def load_registry():
+    """Load the shared device registry."""
+
+    if not DEVICES_FILE.exists():
+        raise RuntimeError(
+            f"Device registry not found: {DEVICES_FILE}"
+        )
+
+    with DEVICES_FILE.open("r", encoding="utf-8") as file:
+        return json.load(file)
+
+
+REGISTRY = load_registry()
+
+STORAGE_BACKEND = str(
+    REGISTRY.get("storage_backend", "json")
+).strip().lower()
+
+DATABASE_PATH = REGISTRY.get("database_path")
+
+if DATABASE_PATH:
+    DATABASE_PATH = Path(DATABASE_PATH)
+
+    if not DATABASE_PATH.is_absolute():
+        DATABASE_PATH = PROJECT_DIR / DATABASE_PATH
+
+HistoryStore.configure(
+    backend=STORAGE_BACKEND,
+    database_path=DATABASE_PATH,
+)
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
@@ -23,19 +60,7 @@ def utc_now():
 def load_devices():
     """Load registered devices."""
 
-    if not DEVICES_FILE.exists():
-        raise HTTPException(
-            status_code=500,
-            detail="Device registry not found.",
-        )
-
-    with DEVICES_FILE.open("r", encoding="utf-8") as file:
-        data = json.load(file)
-
-    # `enabled` controls whether QueryWave polls this device. Keep disabled
-    # devices readable here so the dashboard can still show their saved data
-    # and let the user re-enable them.
-    return data.get("devices", [])
+    return load_registry().get("devices", [])
 
 
 def find_device(serial):
@@ -59,51 +84,109 @@ def device_info(device):
         "mac": device.get("mac"),
     }
 
+def get_store(device):
+    """Return the configured HistoryStore for a device."""
 
-def history_path(device):
-    return HISTORY_DIR / (
-        f"{device['model_id']}_{device['serial']}.json"
+    return HistoryStore(
+        model_id=device["model_id"],
+        serial=str(device["serial"]),
+        storage_dir=HISTORY_DIR,
     )
-
-
-def acp_path(device):
-    return HISTORY_DIR / (
-        f"{device['model_id']}_{device['serial']}_acp.json"
-    )
-
 
 def load_history(device):
-    """Load stored sensor history."""
+    """Load stored sensor history and log backend and load performance."""
 
-    path = history_path(device)
+    store = get_store(device)
 
-    if not path.exists():
-        raise HTTPException(
-            status_code=404,
-            detail="No stored history for this device.",
+    started = time.perf_counter()
+    started_at = datetime.now().astimezone().isoformat()
+
+    source = (
+        store.history_file
+        if store.backend == "json"
+        else store.database_file
+    )
+
+    logger.info(
+        "HISTORY LOAD START | time=%s | backend=%s | device=%s | source=%s",
+        started_at,
+        store.backend.upper(),
+        device["serial"],
+        source,
+    )
+
+    try:
+        if not store.has_history():
+            elapsed = time.perf_counter() - started
+
+            logger.warning(
+                "HISTORY LOAD EMPTY | device=%s | elapsed=%.3fs",
+                device["serial"],
+                elapsed,
+            )
+
+            raise HTTPException(
+                status_code=404,
+                detail="No stored history for this device.",
+            )
+
+        history = store.load_history()
+
+        if not history:
+            elapsed = time.perf_counter() - started
+
+            logger.warning(
+                "HISTORY LOAD EMPTY | device=%s | elapsed=%.3fs",
+                device["serial"],
+                elapsed,
+            )
+
+            raise HTTPException(
+                status_code=404,
+                detail="No stored history for this device.",
+            )
+
+        elapsed = time.perf_counter() - started
+
+        logger.info(
+            "HISTORY LOAD COMPLETE | backend=%s | device=%s | "
+            "blocks=%d | records=%d | elapsed=%.3fs",
+            store.backend.upper(),
+            device["serial"],
+            len(history.get("blocks", [])),
+            len(history.get("records", [])),
+            elapsed,
         )
 
-    with path.open("r", encoding="utf-8") as file:
-        return json.load(file)
+        return history
 
+    except HTTPException:
+        raise
+
+    except Exception:
+        elapsed = time.perf_counter() - started
+
+        logger.exception(
+            "HISTORY LOAD FAILED | backend=%s | device=%s | "
+            "elapsed=%.3fs",
+            store.backend.upper(),
+            device["serial"],
+            elapsed,
+        )
+        raise
 
 def load_acp(device):
-    """Load stored ACP responses from JSONL."""
+    """Load stored ACP responses through HistoryStore."""
 
-    path = acp_path(device)
+    store = get_store(device)
 
-    if not path.exists():
+    if not store.has_acp_responses():
         raise HTTPException(
             status_code=404,
             detail="No stored ACP history for this device.",
         )
 
-    with path.open("r", encoding="utf-8") as file:
-        return [
-            json.loads(line)
-            for line in file
-            if line.strip()
-        ]
+    return store.load_acp_responses()
 
 
 def parse_time(value):
@@ -125,17 +208,29 @@ def parse_time(value):
             detail=f"Invalid timestamp: {value}",
         )
 
+
 def record_timestamp(record):
     """Return the individual reading timestamp, falling back to block time."""
 
     return record.get("timestamp") or record.get("block_timestamp")
 
+
 app = FastAPI(
-    title="Airthings API",
-    description="Read-only API for stored Airthings Wave data",
-    version="1.0.0",
+    title=API_TITLE,
+    description=API_DESCRIPTION,
+    version=API_VERSION,
 )
 
+logger = logging.getLogger(__name__)
+
+logger.info(
+    "Airthings API starting — storage backend: %s",
+    STORAGE_BACKEND.upper(),
+)
+logger.info("History directory: %s", HISTORY_DIR)
+
+if DATABASE_PATH:
+    logger.info("Database path: %s", DATABASE_PATH)
 
 @app.get("/health")
 async def health():
@@ -152,13 +247,12 @@ async def get_devices():
     devices = []
 
     for device in load_devices():
-        sensor_path = history_path(device)
-        acp_file = acp_path(device)
+        store = get_store(device)
 
         devices.append({
             **device_info(device),
-            "history_available": sensor_path.exists(),
-            "acp_available": acp_file.exists(),
+            "history_available": store.has_history(),
+            "acp_available": store.has_acp_responses(),
         })
 
     return {"devices": devices}
@@ -176,15 +270,15 @@ async def get_device(serial: str):
             detail="Device not found.",
         )
 
+    store = get_store(device)
+
     return {
         "device": {
             **device_info(device),
-            "history_available": history_path(device).exists(),
-            "acp_available": acp_path(device).exists(),
+            "history_available": store.has_history(),
+            "acp_available": store.has_acp_responses(),
         }
     }
-
-
 
 
 @app.get("/api/devices/{serial}/history")
@@ -263,7 +357,10 @@ async def get_latest_readings(serial: str):
     device = find_device(serial)
 
     if device is None:
-        raise HTTPException(status_code=404, detail="Device not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found.",
+        )
 
     history = load_history(device)
     records = history.get("records", [])
@@ -299,7 +396,10 @@ async def get_device_blocks(
     device = find_device(serial)
 
     if device is None:
-        raise HTTPException(status_code=404, detail="Device not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found.",
+        )
 
     history = load_history(device)
     blocks = history.get("blocks", [])
@@ -333,7 +433,10 @@ async def get_retrieval_info(serial: str):
     device = find_device(serial)
 
     if device is None:
-        raise HTTPException(status_code=404, detail="Device not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found.",
+        )
 
     history = load_history(device)
 
@@ -355,7 +458,10 @@ async def get_acp_history(
     device = find_device(serial)
 
     if device is None:
-        raise HTTPException(status_code=404, detail="Device not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found.",
+        )
 
     responses = load_acp(device)
 

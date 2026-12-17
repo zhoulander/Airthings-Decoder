@@ -16,6 +16,10 @@ from WaveMiniConfig import config_to_dict as mini_config_to_dict
 from WavePlus import WavePlus
 from WavePlusConfig import config_to_dict as plus_config_to_dict
 
+import logging
+import sys
+from logging.handlers import RotatingFileHandler
+
 
 PROJECT_DIR = Path(__file__).resolve().parent
 DEVICES_FILE = PROJECT_DIR / "devices.json"
@@ -30,8 +34,87 @@ DEFAULT_HISTORY_HOURS = 3
 RSSI_SCAN_TIMEOUT = 5
 DEVICE_CONNECT_DELAY = 5
 
-MAX_DEVICE_ATTEMPTS = 3
+MAX_DEVICE_ATTEMPTS = 1
 DEVICE_RETRY_DELAY = 5
+
+LOG_DIR = PROJECT_DIR / "logs"
+LOG_FILE = LOG_DIR / "querywave.log"
+
+LOG_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
+LOG_BACKUP_COUNT = 5
+
+
+class TeeStream:
+    """Write to the original console and copy output to the log."""
+
+    def __init__(self, stream, logger, level):
+        self.stream = stream
+        self.logger = logger
+        self.level = level
+        self.buffer = ""
+
+    def write(self, text):
+        written = self.stream.write(text)
+
+        if isinstance(text, str):
+            self.buffer += text
+
+            while "\n" in self.buffer:
+                line, self.buffer = self.buffer.split("\n", 1)
+                self.logger.log(self.level, line)
+
+        return written
+
+    def flush(self):
+        self.stream.flush()
+
+        if self.buffer:
+            self.logger.log(self.level, self.buffer)
+            self.buffer = ""
+
+    def isatty(self):
+        return self.stream.isatty()
+
+    def fileno(self):
+        return self.stream.fileno()
+
+    @property
+    def encoding(self):
+        return self.stream.encoding
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def configure_output_logging():
+    """Capture stdout and stderr while preserving console output."""
+
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+    logger = logging.getLogger("querywave.output")
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+
+    handler = RotatingFileHandler(
+        LOG_FILE,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
+
+    handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s %(levelname)s %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+    )
+
+    logger.addHandler(handler)
+
+    sys.stdout = TeeStream(sys.stdout, logger, logging.INFO)
+    sys.stderr = TeeStream(sys.stderr, logger, logging.ERROR)
+
+    print(f"File logging enabled: {LOG_FILE}")
 
 
 def debug_print(verbose, *args, **kwargs):
@@ -537,4 +620,5 @@ async def main():
 
 
 if __name__ == "__main__":
+    configure_output_logging()
     asyncio.run(main())
